@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/protocol" },
+    { "path": "./packages/cli" },
+    { "path": "./apps/worker-relay" },
+    { "path": "./internal/cf-deploy" }
+  ]
+}

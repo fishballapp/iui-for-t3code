@@ -1,0 +1,32 @@
+{
+  "name": "@iui-for-t3code/worker-relay",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Cloudflare Worker live-only WebSocket tunnel relay for iui-for-t3code.",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf deploy --dry-run --no-provision",
+    "deploy": "varlock run --include-internal -- cf-deploy",
+    "test": "vitest run",
+    "check:effect": "effect-tsgo diagnostics --project tsconfig.json --format text"
+  },
+  "dependencies": {
+    "@iui-for-t3code/protocol": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@baymutt/varlock-plugin": "catalog:",
+    "@cloudflare/vite-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@internal/cf-deploy": "workspace:*",
+    "@types/node": "catalog:",
+    "cf": "catalog:",
+    "miniflare": "catalog:",
+    "varlock": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

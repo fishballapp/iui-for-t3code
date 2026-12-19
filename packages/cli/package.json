@@ -1,0 +1,55 @@
+{
+  "name": "@fsh.ba/iui-for-t3code",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Interactive HTML UI rounds for T3 Code: declarative Web Components, drafts, canvas markup, local daemon, and optional remote relay.",
+  "license": "MIT",
+  "keywords": [
+    "t3code",
+    "agents",
+    "interactive-ui",
+    "web-components",
+    "cli",
+    "relay"
+  ],
+  "homepage": "https://github.com/fishballapp/iui-for-t3code",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fishballapp/iui-for-t3code.git",
+    "directory": "packages/cli"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "bin": {
+    "iui-for-t3code": "./src/bin.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "iui-for-t3code": "./dist/bin.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepack": "pnpm build",
+    "test": "vitest run",
+    "test:e2e": "node src/e2e.playwright.ts",
+    "check:effect": "effect-tsgo diagnostics --project tsconfig.json --format text"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@iui-for-t3code/protocol": "workspace:*",
+    "@types/node": "catalog:",
+    "effect": "catalog:",
+    "miniflare": "catalog:",
+    "playwright": "catalog:",
+    "tsdown": "catalog:",
+    "vitest": "catalog:"
+  }
+}

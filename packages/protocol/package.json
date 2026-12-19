@@ -1,0 +1,22 @@
+{
+  "name": "@iui-for-t3code/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared wire protocol, schemas, path rules, and WebSocket frame chunking for iui-for-t3code.",
+  "exports": {
+    "./relay": "./src/relay.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "check:effect": "effect-tsgo diagnostics --project tsconfig.json --format text"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

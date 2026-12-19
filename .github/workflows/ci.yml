@@ -1,0 +1,52 @@
+name: CI
+
+# Every gate, on every branch. Pull request snapshots arrive on pr/<number>; cd.yml calls this
+# workflow again on main before deploying the relay Worker and publishing the CLI.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: Check · typecheck · test · build · e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm check:effect
+      - run: pnpm repojj:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      # Prove the published bin runs on its own with nothing installed beside it.
+      - name: Run the built bin on its own
+        run: |
+          cp packages/cli/dist/bin.mjs "$RUNNER_TEMP/bin.mjs"
+          export IUI_FOR_T3CODE_HOME="$RUNNER_TEMP/state"
+          export IUI_FOR_T3CODE_PORT=4198
+          cd "$RUNNER_TEMP"
+          node bin.mjs --version
+          printf '<ui-text name="note" label="Note"></ui-text>' | node bin.mjs render - --title "CI Smoke"
+          node bin.mjs doctor
+          node bin.mjs stop
+      # Real Chromium + Miniflare Worker relay end-to-end verification.
+      - name: Install Playwright Chromium
+        run: pnpm -F @fsh.ba/iui-for-t3code exec playwright install chromium --with-deps
+      - name: Run browser E2E
+        run: pnpm test:e2e

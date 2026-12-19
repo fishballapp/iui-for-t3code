@@ -1,0 +1,29 @@
+{
+  "name": "iui-for-t3code-workspace",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "pnpm -r --workspace-concurrency=1 --if-present build",
+    "check": "biome check .",
+    "check:fix": "biome check --write .",
+    "check:effect": "pnpm -r --if-present check:effect",
+    "typecheck": "tsc -b",
+    "test": "pnpm -r test",
+    "test:e2e": "pnpm -F @fsh.ba/iui-for-t3code test:e2e",
+    "repojj:check": "repojj check",
+    "repojj:check:fix": "repojj check --fix",
+    "repojj:postfix": "biome check --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@effect/tsgo": "catalog:",
+    "repojj": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
