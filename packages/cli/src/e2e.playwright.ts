@@ -72,7 +72,7 @@ const mountInT3Sandbox = async (
   const frameEl = await page.waitForSelector('#t3');
   const frame = await frameEl.contentFrame();
   if (!frame) throw new Error('Could not attach to sandboxed iframe');
-  await frame.waitForSelector('.t3ui-root');
+  await frame.waitForSelector('.iui-root');
   return frame;
 };
 
@@ -144,8 +144,8 @@ try {
   assert.equal(testJson.remote.connected, true);
   assert.equal(testJson.remote.authKind, 'static');
 
-  // 3. Render a round with a choice + canvas and verify phone-mode (unreachable localhost -> relay!).
-  console.log('3. Testing phone submission via live Relay Worker (including canvas PNG)...');
+  // 3. Render a round with stock <ui-submit> + choice + canvas and verify phone-mode via relay.
+  console.log('3. Testing stock <ui-submit> phone flow via live Relay Worker (with canvas PNG)...');
   const samplePng = path.join(TEST_HOME, 'sample.png');
   fs.writeFileSync(
     samplePng,
@@ -156,7 +156,8 @@ try {
   );
   const renderRes = runCli(['render', '-', '--title', 'Phone Relay E2E'], {
     input: `<ui-choice name="mode" label="Mode" options="fast=Fast,safe=Safe"></ui-choice>
-<ui-canvas name="shot" label="Markup" src="${samplePng}"></ui-canvas>`,
+<ui-canvas name="shot" label="Markup" src="${samplePng}"></ui-canvas>
+<ui-submit></ui-submit>`,
   });
   assert.equal(renderRes.status, 0, renderRes.stderr);
   const r1 = JSON.parse(renderRes.stdout) as {
@@ -177,16 +178,25 @@ try {
 
   const phoneFrame = await mountInT3Sandbox(page, phoneHtml);
   await phoneFrame.waitForFunction(() => {
-    const txt = document.querySelector('.ui-footer-status')?.textContent ?? '';
-    return txt.includes('Connected (relay)');
+    const iui = (
+      window as unknown as { IUI?: { status: () => { conn: string; transport: string } } }
+    ).IUI;
+    const s = iui?.status();
+    return s?.conn === 'connected' && s?.transport === 'relay';
   });
+  // Auto system bar stays silent (hidden) when connected and healthy.
+  const barHiddenWhileHealthy = await phoneFrame.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(bar?.hidden);
+  });
+  assert.equal(barHiddenWhileHealthy, true, 'System bar must stay hidden while healthy');
 
   // Select choice + drop a pin on canvas -> draft saves across relay -> submit!
   await phoneFrame.getByRole('button', { name: 'Safe' }).click();
   await phoneFrame.locator('.ui-canvas-ink').click({ position: { x: 40, y: 40 } });
   await phoneFrame.locator('.ui-pin-row input').fill('Fix spacing');
   await phoneFrame.waitForFunction(() =>
-    (document.querySelector('.ui-footer-status')?.textContent ?? '').includes('Draft saved'),
+    (document.querySelector('.ui-draft-note')?.textContent ?? '').includes('Draft saved'),
   );
 
   // Verify draft reached local daemon disk through the relay!
@@ -197,9 +207,16 @@ try {
 
   // Submit from phone over the relay!
   await phoneFrame.getByRole('button', { name: 'Send to agent' }).click();
-  await phoneFrame.waitForFunction(() =>
-    (document.querySelector('.ui-status-banner')?.textContent ?? '').startsWith('Sent'),
-  );
+  await phoneFrame.waitForFunction(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(bar && !bar.hidden && (bar.textContent ?? '').includes('Agent notified'));
+  });
+  const submitBtnState = await phoneFrame.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('ui-submit button');
+    return { text: btn?.textContent ?? '', disabled: Boolean(btn?.disabled) };
+  });
+  assert.equal(submitBtnState.text, 'Sent');
+  assert.equal(submitBtnState.disabled, true);
 
   // Verify local daemon saved result.json, extracted canvas PNG to disk, and ran t3 thread send!
   const readRes = runCli(['read', r1.session]);
@@ -217,10 +234,98 @@ try {
     new RegExp(`thread send thread-e2e-relay \\[iui-for-t3code ${r1.session} round 1\\]`, 'u'),
   );
 
-  // 4. Test host-offline 503 state + native window.t3.submit fallback!
-  console.log('4. Testing host-offline state and native window.t3.submit fallback...');
+  // 4. Test bespoke custom UI with zero <ui-submit>, IUI.on('hydrate'), activation guard, and IUI.submit().
+  console.log('4. Testing bespoke custom UI (no <ui-submit>) with hydrate + IUI.submit()...');
+  const customRender = runCli(['render', '-', '--title', 'Custom Picker E2E'], {
+    input: `<div id="custom-ui" data-iui-lock>
+  <span id="stage">empty</span>
+  <button id="mark-btn" type="button">Stage draft</button>
+  <button id="ink-btn" type="button">Use Ink</button>
+</div>
+<script>
+  const stageEl = document.getElementById('stage');
+  IUI.on('hydrate', ({ answers }) => {
+    if (answers.step) stageEl.textContent = answers.step;
+  });
+  document.getElementById('mark-btn').addEventListener('click', () => {
+    stageEl.textContent = 'staged';
+    IUI.set('step', 'staged');
+  });
+  document.getElementById('ink-btn').addEventListener('click', () => {
+    void IUI.submit({ theme: 'ink' }, { message: 'Ship Ink' });
+  });
+</script>`,
+  });
+  assert.equal(customRender.status, 0, customRender.stderr);
+  const customInfo = JSON.parse(customRender.stdout) as { session: string; path: string };
+  const customPhoneHtml = fs
+    .readFileSync(customInfo.path, 'utf8')
+    .replace(`http://127.0.0.1:${TEST_PORT}`, 'http://127.0.0.1:1');
+
+  const customFrame = await mountInT3Sandbox(page, customPhoneHtml);
+  await customFrame.waitForFunction(() => {
+    const iui = (window as unknown as { IUI?: { status: () => { conn: string } } }).IUI;
+    return iui?.status().conn === 'connected';
+  });
+
+  // Programmatic IUI.submit() without user gesture must be rejected cleanly.
+  const noGestureRes = await customFrame.evaluate(async () => {
+    const iui = (
+      window as unknown as {
+        IUI: { submit: (a: Record<string, unknown>) => Promise<{ ok: boolean; reason?: string }> };
+      }
+    ).IUI;
+    return iui.submit({ theme: 'sneaky' });
+  });
+  assert.equal(noGestureRes.ok, false);
+  assert.equal(noGestureRes.reason, 'no-user-activation');
+
+  // Save draft from custom widget, reload iframe, and verify IUI.on('hydrate') restores it.
+  await customFrame.locator('#mark-btn').click();
+  await customFrame.waitForFunction(() => {
+    const iui = (window as unknown as { IUI?: { status: () => { draftState: string } } }).IUI;
+    return iui?.status().draftState === 'Draft saved';
+  });
+
+  const reloadedCustom = await mountInT3Sandbox(page, customPhoneHtml);
+  await reloadedCustom.waitForFunction(
+    () => document.querySelector('#stage')?.textContent === 'staged',
+  );
+
+  // Click custom "Use Ink" button -> submits via IUI.submit() and displays auto top system bar.
+  await reloadedCustom.locator('#ink-btn').click();
+  await reloadedCustom.waitForFunction(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(bar && !bar.hidden && (bar.textContent ?? '').includes('Agent notified'));
+  });
+  const customRead = runCli(['read', customInfo.session]);
+  assert.equal(customRead.status, 0, customRead.stderr);
+  const customResult = JSON.parse(customRead.stdout) as {
+    answers: { step: string; theme: string };
+    message: string;
+  };
+  assert.equal(customResult.answers.step, 'staged');
+  assert.equal(customResult.answers.theme, 'ink');
+  assert.equal(customResult.message, 'Ship Ink');
+
+  // 5. Test host-offline 503 state, offline hydrate, M1/M3 validation, and native window.t3.submit!
+  console.log('5. Testing host-offline auto top bar, validation, and native window.t3.submit...');
   const r2Res = runCli(['render', '-', '--session', r1.session, '--title', 'Round 2 Offline'], {
-    input: '<ui-text name="note" label="Note"></ui-text>',
+    input: `<ui-text name="reason" label="Reason" required></ui-text>
+<span id="hydrated-flag">no</span>
+<button id="paper-btn" type="button">Use Paper</button>
+<button id="ink-btn" type="button">Use Ink</button>
+<script>
+  IUI.on('hydrate', () => {
+    document.getElementById('hydrated-flag').textContent = 'yes';
+  });
+  document.getElementById('paper-btn').addEventListener('click', () => {
+    void IUI.submit({ theme: 'paper' });
+  });
+  document.getElementById('ink-btn').addEventListener('click', () => {
+    void IUI.submit({ theme: 'ink' });
+  });
+</script>`,
   });
   assert.equal(r2Res.status, 0, r2Res.stderr);
   const r2 = JSON.parse(r2Res.stdout) as { path: string };
@@ -232,30 +337,52 @@ try {
   assert.equal(runCli(['stop']).status, 0);
 
   const offlineFrame = await mountInT3Sandbox(page, r2PhoneHtml);
-  await offlineFrame.waitForFunction(() =>
-    (document.querySelector('.ui-footer-status')?.textContent ?? '').includes(
-      'Host machine is offline',
-    ),
+  await offlineFrame.waitForFunction(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(
+      bar && !bar.hidden && (bar.textContent ?? '').includes('Host machine is offline'),
+    );
+  });
+  // Offline hydrate fires once so custom widgets finish initializing even when offline.
+  await offlineFrame.waitForFunction(
+    () => document.querySelector('#hydrated-flag')?.textContent === 'yes',
   );
 
-  // Now with simulated T3 Code native `window.t3.submit`: submits cleanly without daemon!
+  // Now with simulated T3 Code native `window.t3.submit`:
   const nativeFrame = await mountInT3Sandbox(page, r2PhoneHtml, { injectNativeT3Submit: true });
-  await nativeFrame.waitForFunction(() =>
-    (document.querySelector('.ui-footer-status')?.textContent ?? '').includes(
-      'Send directly to thread',
-    ),
+  await nativeFrame.waitForFunction(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(bar && !bar.hidden && (bar.textContent ?? '').includes('Send directly'));
+  });
+  // Required field must NOT be marked invalid before the user attempts to submit.
+  const invalidOnLoad = await nativeFrame.evaluate(
+    () => document.querySelectorAll('.ui-field.is-invalid').length,
   );
-  await nativeFrame.locator('textarea, input').first().fill('hello via t3.submit');
-  await nativeFrame.getByRole('button', { name: 'Send to agent' }).click();
+  assert.equal(invalidOnLoad, 0, 'Required field should not paint invalid before submit');
+
+  // First click shows validation warning; clicking a different option must NOT auto-force-submit.
+  await nativeFrame.locator('#paper-btn').click();
   await nativeFrame.waitForFunction(() =>
-    (document.querySelector('.ui-status-banner')?.textContent ?? '').startsWith('Sent'),
+    (document.querySelector('.iui-system-bar')?.textContent ?? '').includes('need attention'),
   );
+  await nativeFrame.locator('#ink-btn').click();
+  const submittedAfterSecondCard = await nativeFrame.evaluate(
+    () => (window as unknown as { __nativeSubmitted: unknown }).__nativeSubmitted,
+  );
+  assert.equal(submittedAfterSecondCard, null, 'Changing card pick must not bypass validation');
+
+  // Clicking "Send anyway" in the auto top bar explicitly force-submits the latest pick!
+  await nativeFrame.getByRole('button', { name: 'Send anyway' }).click();
+  await nativeFrame.waitForFunction(() => {
+    const bar = document.querySelector<HTMLElement>('.iui-system-bar');
+    return Boolean(bar && !bar.hidden && (bar.textContent ?? '').includes('Agent notified'));
+  });
   const nativeCaptured = await nativeFrame.evaluate(
     () =>
-      (window as unknown as { __nativeSubmitted: { value: { answers: { note: string } } } })
+      (window as unknown as { __nativeSubmitted: { value: { answers: { theme: string } } } })
         .__nativeSubmitted,
   );
-  assert.equal(nativeCaptured.value.answers.note, 'hello via t3.submit');
+  assert.equal(nativeCaptured.value.answers.theme, 'ink');
 
   console.log('ALL E2E CHECKS PASSED!');
 } finally {

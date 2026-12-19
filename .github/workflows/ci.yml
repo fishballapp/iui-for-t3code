@@ -42,7 +42,7 @@ jobs:
           export IUI_FOR_T3CODE_PORT=4198
           cd "$RUNNER_TEMP"
           node bin.mjs --version
-          printf '<ui-text name="note" label="Note"></ui-text>' | node bin.mjs render - --title "CI Smoke"
+          printf '<ui-text name="note" label="Note"></ui-text><ui-submit></ui-submit>' | node bin.mjs render - --title "CI Smoke"
           node bin.mjs doctor
           node bin.mjs stop
       # Real Chromium + Miniflare Worker relay end-to-end verification.

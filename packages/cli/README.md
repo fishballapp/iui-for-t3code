@@ -1,6 +1,6 @@
 # iui-for-t3code
 
-**Interactive UI rounds for T3 Code: declarative Web Component forms, saved drafts, screenshot markup, automatic thread wake-up, and phone submissions.**
+**Interactive UI rounds for T3 Code: bespoke custom widgets, optional Web Components, saved drafts, screenshot markup, automatic thread wake-up, and phone submissions.**
 
 ```sh
 npm install -g @fsh.ba/iui-for-t3code

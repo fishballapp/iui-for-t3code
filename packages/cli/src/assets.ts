@@ -221,7 +221,7 @@ export const inlineMockHtmlFile = (htmlPath: string): string => {
 /**
  * Rewrite local `src` attributes in body HTML (skipping comments, script, style, data-src):
  * - Image files on any element -> data:<mime>;base64,...
- * - .html/.htm files on any element -> data-t3ui-html-b64="<base64>" data-t3ui-src-name="<basename>"
+ * - .html/.htm files on any element -> data-iui-html-b64="<base64>" data-iui-src-name="<basename>"
  */
 export const inlineBodyAssets = (bodyHtml: string, baseDir: string | null = null): string => {
   const parts = bodyHtml.split(
@@ -243,7 +243,7 @@ export const inlineBodyAssets = (bodyHtml: string, baseDir: string | null = null
             const inlinedHtml = inlineMockHtmlFile(abs);
             const b64 = Buffer.from(inlinedHtml, 'utf8').toString('base64');
             const safeName = path.basename(abs).replace(/"/gu, '&quot;');
-            return `data-t3ui-html-b64="${b64}" data-t3ui-src-name="${safeName}"`;
+            return `data-iui-html-b64="${b64}" data-iui-src-name="${safeName}"`;
           }
           return null;
         });
@@ -256,7 +256,7 @@ export const inlineBodyAssets = (bodyHtml: string, baseDir: string | null = null
 /**
  * Extract every `data:image/*;base64,...` string in a value tree to `assetsDir/<hint>-<hash>.<ext>`,
  * replacing it with either its absolute disk path (for `result.json`) or a portable
- * `t3ui-asset://<round>/<filename>` reference (for cross-device drafts).
+ * `iui-asset://<round>/<filename>` reference (for cross-device drafts).
  */
 export const extractDataImages = (
   value: unknown,
@@ -290,7 +290,7 @@ export const extractDataImages = (
       }
       extracted.push(absPath);
       if (options.portableRound !== undefined) {
-        return `t3ui-asset://${options.portableRound}/${encodeURIComponent(filename)}`;
+        return `iui-asset://${options.portableRound}/${encodeURIComponent(filename)}`;
       }
       return absPath;
     }

@@ -76,12 +76,34 @@ describe('validateBodyHtml', () => {
     ).toMatch(/Duplicate field name "dup"/u);
   });
 
-  it('handles quoted > characters inside attributes and detects <ui-submit>', () => {
+  it('handles quoted > characters inside attributes and detects <ui-submit> or IUI.submit', () => {
     const res = validateBodyHtml(
-      '<ui-text name="ret" label="Retention > 30 days" value="Age > 18"></ui-text><ui-submit label="Ship"></ui-submit>',
+      '<ui-text name="ret" label="Retention > 30 days" value="Age > 18"></ui-text><ui-submit no-message label="Ship" placeholder="Extra"></ui-submit>',
     );
     expect(res.errors).toEqual([]);
     expect(res.hasSubmit).toBe(true);
+    expect(res.hasProgrammaticSubmit).toBe(false);
+
+    const bespoke = validateBodyHtml(
+      '<button id="go">Ship</button><script>go.onclick = () => IUI?.submit({ ok: true });</script>',
+    );
+    expect(bespoke.errors).toEqual([]);
+    expect(bespoke.hasSubmit).toBe(false);
+    expect(bespoke.hasProgrammaticSubmit).toBe(true);
+
+    const commentedOnly = validateBodyHtml(
+      '<p>Mention IUI.submit in prose</p><!-- IUI.submit() --><script>// IUI.submit()</script>',
+    );
+    expect(commentedOnly.hasSubmit).toBe(false);
+    expect(commentedOnly.hasProgrammaticSubmit).toBe(false);
+
+    const destructured = validateBodyHtml(
+      '<script>const { submit } = window.IUI; btn.onclick = () => submit({});</script>',
+    );
+    expect(destructured.hasProgrammaticSubmit).toBe(true);
+
+    const templated = validateBodyHtml('<template><ui-submit></ui-submit></template>');
+    expect(templated.hasSubmit).toBe(true);
   });
 });
 
@@ -102,8 +124,8 @@ describe('asset inlining and extraction', () => {
       dir,
     );
     expect(inlined).toContain('src="data:image/png;base64,');
-    expect(inlined).toContain('data-t3ui-html-b64="');
-    expect(inlined).toContain('data-t3ui-src-name="mock.html"');
+    expect(inlined).toContain('data-iui-html-b64="');
+    expect(inlined).toContain('data-iui-src-name="mock.html"');
 
     const assetsDir = path.join(dir, 'extracted');
     const dataUrl = `data:image/png;base64,${pngBytes.toString('base64')}`;
@@ -113,7 +135,7 @@ describe('asset inlining and extraction', () => {
     });
     expect(portable.extracted).toHaveLength(1);
     expect((portable.value as { bg: string }).bg).toMatch(
-      /^t3ui-asset:\/\/2\/bg-[a-f0-9]{12}\.png$/u,
+      /^iui-asset:\/\/2\/bg-[a-f0-9]{12}\.png$/u,
     );
 
     const disk = extractDataImages({ image: dataUrl }, assetsDir, { prefix: 'img' });
@@ -180,9 +202,26 @@ describe('CLI render, config, daemon, and submit lifecycle', () => {
     const cfgSet = runCli(['config', 'set', 'public-url', 'https://devbox.example.ts.net']);
     expect(cfgSet.status).toBe(0);
 
+    const missingSubmitRes = runCli(
+      ['render', '-', '--title', 'Missing Submit'],
+      '<ui-choice name="pick" options="a=Alpha,b=Beta"></ui-choice>',
+    );
+    expect(missingSubmitRes.status).toBe(1);
+    expect(missingSubmitRes.stderr).toMatch(/Page has no way to submit/u);
+
+    const bespokeRes = runCli(
+      ['render', '-', '--title', 'Bespoke Round'],
+      '<button id="go">Go</button><script>go.onclick = () => IUI.submit({ pick: "a" });</script>',
+    );
+    expect(bespokeRes.status).toBe(0);
+    const bespokeInfo = JSON.parse(bespokeRes.stdout) as { path: string };
+    const bespokeHtml = fs.readFileSync(bespokeInfo.path, 'utf8');
+    const bespokeBody = bespokeHtml.split('<body>')[1] ?? '';
+    expect(bespokeBody).not.toContain('<ui-submit');
+
     const renderRes = runCli(
       ['render', '-', '--title', 'Unit Round'],
-      '<ui-choice name="pick" options="a=Alpha,b=Beta"></ui-choice>',
+      '<ui-choice name="pick" options="a=Alpha,b=Beta"></ui-choice><ui-submit></ui-submit>',
     );
     expect(renderRes.status).toBe(0);
     const info = JSON.parse(renderRes.stdout) as {
@@ -195,7 +234,7 @@ describe('CLI render, config, daemon, and submit lifecycle', () => {
     expect(info.directBase).toBe('https://devbox.example.ts.net');
 
     const pageHtml = fs.readFileSync(info.path, 'utf8');
-    const configMatch = /window\.__T3UI_CONFIG__ = (\{.*?\});/u.exec(pageHtml);
+    const configMatch = /window\.__IUI_CONFIG__ = (\{.*?\});/u.exec(pageHtml);
     if (!configMatch?.[1]) throw new Error('Missing embedded config');
     const pageConfig = JSON.parse(configMatch[1]) as { token: string; machineId: string };
 
@@ -305,7 +344,7 @@ describe('CLI render, config, daemon, and submit lifecycle', () => {
     });
     expect(blockedFull.status).toBe(404);
 
-    // Draft with embedded PNG data URL stores portable t3ui-asset://1/... ref and serves it via POST.
+    // Draft with embedded PNG data URL stores portable iui-asset://1/... ref and serves it via POST.
     const pngB64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
     const draftRes = await handler.handle({
@@ -339,7 +378,7 @@ describe('CLI render, config, daemon, and submit lifecycle', () => {
       draft: { internal: { canvas: { uploadedBg: string } } };
     };
     const assetRef = stateJson.draft.internal.canvas.uploadedBg;
-    expect(assetRef).toMatch(/^t3ui-asset:\/\/1\/uploadedBg-[a-f0-9]{12}\.png$/u);
+    expect(assetRef).toMatch(/^iui-asset:\/\/1\/uploadedBg-[a-f0-9]{12}\.png$/u);
 
     const filename = assetRef.split('/').at(-1)!;
     const assetRes = await handler.handle({

@@ -17,10 +17,10 @@ T3 Code's `html_render` tool displays HTML inside a sandboxed iframe (`sandbox="
 - Even if T3 Code adds a lightweight built-in `window.t3.submit` helper (text-only JSON), it does not provide draft autosave, multi-round carry-forward/locking, `<ui-canvas>` screenshot markup + PNG file export, or reusable `--use` domain components.
 
 `iui-for-t3code` layers all of those on top of `html_render` without modifying T3 Code:
-1. An agent writes a small HTML body fragment using `<ui-*>` components (or custom `--use` components) and runs `iui-for-t3code render body.html --title "..."`.
-2. The CLI compiles a single self-contained HTML file (inlining CSS, JS, local images as `data:` URIs, and local `.html` mockups as base64 `data-t3ui-html-b64` payloads) and starts a shared loopback daemon on `127.0.0.1:4180`.
+1. An agent writes a small HTML body fragment (custom HTML/CSS/JS widgets calling `window.IUI`, stock `<ui-*>` tags, or custom `--use` components) and runs `iui-for-t3code render body.html --title "..."`.
+2. The CLI compiles a single self-contained HTML file (inlining CSS, JS, local images as `data:` URIs, and local `.html` mockups as base64 `data-iui-html-b64` payloads) and starts a shared loopback daemon on `127.0.0.1:4180`.
 3. The agent displays that HTML file inline via T3 Code's `html_render`.
-4. When the user edits fields, drafts autosave to `~/.iui-for-t3code/sessions/<id>/rounds/<n>/draft.json`. When the user clicks **Send to agent** (on desktop or phone), the daemon saves `result.json` (writing any canvas/uploaded images to `assets/` with absolute paths in `result.json`) and wakes the T3 thread via `t3 thread send`.
+4. When the user edits state, drafts autosave to `~/.iui-for-t3code/sessions/<id>/rounds/<n>/draft.json`. When the user submits via a custom `IUI.submit(...)` action or optional `<ui-submit>` (on desktop or phone), the daemon saves `result.json` (writing any canvas/uploaded images to `assets/` with absolute paths in `result.json`) and wakes the T3 thread via `t3 thread send`.
 
 ## 2. Repository layout
 
@@ -52,7 +52,7 @@ The relay is intentionally **live-only**:
 
 ### Portable draft assets
 
-Uploaded or drawn `<ui-canvas>` backgrounds in drafts are saved as portable `t3ui-asset://<round>/<filename>` references (never `http://127.0.0.1/...` URLs) and fetched via authenticated `POST` over whichever transport is active, so drafts work identically across desktop and phone.
+Uploaded or drawn `<ui-canvas>` backgrounds in drafts are saved as portable `iui-asset://<round>/<filename>` references (never `http://127.0.0.1/...` URLs) and fetched via authenticated `POST` over whichever transport is active, so drafts work identically across desktop and phone.
 
 ## 4. Install & setup recipes
 
@@ -146,7 +146,7 @@ iui-for-t3code stop
 | `IUI_FOR_T3CODE_PUBLIC_URL` | Direct HTTPS base URL override (e.g. Tailscale Serve) | unset |
 | `IUI_FOR_T3CODE_RELAY_URL` | Relay Worker base URL override | `https://iui-for-t3code.fsh.ba` (when token set) |
 | `IUI_FOR_T3CODE_RELAY_TOKEN` | Relay token / Polar license key override | unset |
-| `IUI_FOR_T3CODE_IDLE_MS` | Daemon idle auto-shutdown timeout in ms | `1800000` (30 min) |
+| `IUI_FOR_T3CODE_IDLE_MS` | Daemon idle auto-shutdown timeout in ms | `86400000` (24 h) |
 
 ### Local files (`~/.iui-for-t3code/`, mode `0700` / `0600`)
 
@@ -156,17 +156,21 @@ iui-for-t3code stop
 - `sessions/<id>/meta.json`: session metadata, 192-bit session token, T3 thread ID, latest round.
 - `sessions/<id>/rounds/<n>/`: `page.html`, `draft.json`, `result.json`, and `assets/`.
 
-## 6. Components & custom extensions
+## 6. Custom UIs, `window.IUI`, & stock components
 
-Core Web Components (all accept shared attributes `name`, `label`, `hint`, `value`, `required`, `note`):
+Every round exposes `window.IUI` (`set`, `get`, `note`, `message`, `draft`, `submit`, `status`, `copy`, `on('hydrate' | 'change' | 'status')`, `define`, `field`, `submitLabel`) and auto-injects a sticky top system bar (hidden while healthy; automatically shows `Sent`, `Replaced by round N`, `Host machine is offline`, `Connection lost`, validation alerts, and slow-submit status).
+
+Pages must explicitly include either a user-triggered `IUI.submit(...)` call or `<ui-submit></ui-submit>` (submit is never auto-appended; `iui-for-t3code render` rejects pages with neither).
+
+Optional stock Web Components (all accept shared attributes `name`, `label`, `hint`, `value`, `required`, `note`):
 - `<ui-choice>`: single or multi-select (`options`, `multi`, `other`, `<ui-option value recommended>`).
 - `<ui-triage>`: shared verdict buttons per `<ui-item value [verdict]>`.
 - `<ui-range>`: discrete stops or slider + number input (`min`, `max`, `step`, `unit`, `left`, `right`).
 - `<ui-text>`: single-line (`rows="1"`) or multiline text input.
 - `<ui-canvas>`: pin callouts, 4-color pen/eraser, undo, paste/upload over `src`, exported as PNG on submit.
-- `<ui-submit>`: optional footer override (auto-appended when omitted).
+- `<ui-submit>`: optional standard submit footer (`label`, `no-message`, `placeholder`).
 
-Custom domain components can be loaded locally via repeatable `--use <file-or-dir>` and registered through `window.T3UI.define(tag, { attrs, mount(el, field) })`. Local `src` paths on any element inline automatically (images as `data:` URIs, `.html` files as `data-t3ui-html-b64`). See [`skills/iui/EXTENDING.md`](skills/iui/EXTENDING.md) for the complete API contract.
+Reusable domain components can be loaded locally via repeatable `--use <file-or-dir>` and registered through `window.IUI.define(tag, { attrs, mount(el, field) })`. Local `src` paths on any element inline automatically (images as `data:` URIs, `.html` files as `data-iui-html-b64`). See [`skills/iui/EXTENDING.md`](skills/iui/EXTENDING.md) for the complete API contract.
 
 ## 7. Privacy & security model
 

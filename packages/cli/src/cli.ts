@@ -15,7 +15,13 @@ import {
 } from './config';
 import { startDaemon } from './daemon';
 import { PACKAGE_VERSION } from './kit-assets';
-import { buildPageHtml, loadExtensions, type PageConfig, validateBodyHtml } from './markup';
+import {
+  buildPageHtml,
+  hasProgrammaticSubmitCall,
+  loadExtensions,
+  type PageConfig,
+  validateBodyHtml,
+} from './markup';
 import {
   computeVersionHash,
   ensurePrivateDir,
@@ -118,8 +124,7 @@ const httpJson = (
     req.end();
   });
 
-const isOurService = (service: string | undefined): boolean =>
-  service === 'iui-for-t3code' || service === 't3ui';
+const isOurService = (service: string | undefined): boolean => service === 'iui-for-t3code';
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -311,12 +316,17 @@ const cmdRender = async (args: readonly string[]): Promise<void> => {
     baseDir = path.dirname(absBody);
   }
 
-  const { errors, hasSubmit } = validateBodyHtml(rawBody);
+  const { errors, hasSubmit, hasProgrammaticSubmit } = validateBodyHtml(rawBody);
   if (errors.length > 0) {
     fail(`Invalid body markup:\n  - ${errors.join('\n  - ')}`);
   }
 
   const extensions = loadExtensions(usePaths);
+  if (!hasSubmit && !hasProgrammaticSubmit && !hasProgrammaticSubmitCall(extensions.js)) {
+    fail(
+      'Invalid body markup:\n  - Page has no way to submit. Add <ui-submit></ui-submit> or wire a custom action to IUI.submit(...).',
+    );
+  }
   const inlinedBody = inlineBodyAssets(rawBody, baseDir);
 
   ensurePrivateDir(getHomeDir());
@@ -393,7 +403,6 @@ const cmdRender = async (args: readonly string[]): Promise<void> => {
       bodyHtml: inlinedBody,
       config,
       extensions,
-      hasSubmit,
     });
 
     writeFileAtomic(path.join(roundDir, 'body.html'), rawBody, 0o600);

@@ -2,7 +2,7 @@
 
 # iui-for-t3code
 
-**Interactive forms, screenshot markup, and phone submissions for [T3 Code](https://t3.codes).**
+**Bespoke interactive UIs, screenshot markup, and phone submissions for [T3 Code](https://t3.codes).**
 
 [![npm](https://img.shields.io/npm/v/@fsh.ba/iui-for-t3code)](https://www.npmjs.com/package/@fsh.ba/iui-for-t3code)
 [![CI](https://github.com/fishballapp/iui-for-t3code/actions/workflows/ci.yml/badge.svg)](https://github.com/fishballapp/iui-for-t3code/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@
 
 </div>
 
-Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets your agent render real interactive cards (`<ui-choice>`, `<ui-triage>`, `<ui-range>`, `<ui-text>`, `<ui-canvas>`, and custom `--use` components) inside T3 Code, save drafts, and wake the thread automatically when you hit **Send** from your computer or your phone. *(Unofficial community tool. Requires Node.js 26+.)*
+Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets your agent build bespoke interactive UIs (clickable visual pickers, live previews, custom `--use` components, or quick `<ui-*>` building blocks) inside T3 Code, autosave drafts, and wake the thread automatically when you submit from your computer or phone. *(Unofficial community tool. Requires Node.js 26+.)*
 
 <table>
   <tr>
@@ -42,7 +42,7 @@ Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets yo
 | **Drafts across reloads** | ❌ | ✅ Autosaved and synced across desktop & phone |
 | **Multi-round reviews** | ❌ | ✅ Carries answers forward, locks older rounds |
 | **Screenshot markup** | ❌ | ✅ `<ui-canvas>` pins, pen, upload saved as PNG |
-| **Reusable UI kit** | ❌ | ✅ Theme-matched `<ui-*>` + local `--use` components |
+| **Custom UIs & kit** | ❌ | ✅ Bespoke HTML/JS via `window.IUI` + `<ui-*>` + `--use` |
 | **Submit from your phone** | ❌ | ✅ Live relay or Tailscale back to your machine |
 
 **One limit:** remote submissions are live-only. Your host machine needs to be awake so your agent can wake up and run. If it's asleep, the card shows **Retry** and **Copy answers**.

@@ -1,8 +1,8 @@
 {
   "name": "@fsh.ba/iui-for-t3code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Interactive HTML UI rounds for T3 Code: declarative Web Components, drafts, canvas markup, local daemon, and optional remote relay.",
+  "description": "Interactive HTML UI rounds for T3 Code: bespoke custom widgets, Web Components, saved drafts, canvas markup, local daemon, and optional remote relay.",
   "license": "MIT",
   "keywords": [
     "t3code",

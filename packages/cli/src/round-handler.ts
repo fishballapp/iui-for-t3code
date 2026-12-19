@@ -162,7 +162,7 @@ const runT3ThreadSend = (
   round: number,
   cliInvocation: string,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
-  if (process.env.IUI_FOR_T3CODE_NO_WAKE === '1' || process.env.T3UI_NO_WAKE === '1') {
+  if (process.env.IUI_FOR_T3CODE_NO_WAKE === '1') {
     return Promise.resolve({ ok: false, error: 'Wake disabled by NO_WAKE env' });
   }
   const { threadId } = meta;

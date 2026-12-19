@@ -65,9 +65,7 @@ export const startDaemon = (): void => {
   const runtimeConfig = resolveRuntimeConfig();
   const configHash = computeConfigHash(runtimeConfig);
   const daemonToken = crypto.randomBytes(24).toString('base64url');
-  const idleMs = Number(
-    process.env.IUI_FOR_T3CODE_IDLE_MS || process.env.T3UI_IDLE_MS || DEFAULT_IDLE_MS,
-  );
+  const idleMs = Number(process.env.IUI_FOR_T3CODE_IDLE_MS || DEFAULT_IDLE_MS);
   const cliInvocation = process.env.IUI_FOR_T3CODE_BIN || 'iui-for-t3code';
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;

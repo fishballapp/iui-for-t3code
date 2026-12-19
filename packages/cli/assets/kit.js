@@ -1,7 +1,7 @@
 (() => {
-  if (window.T3UI) return;
+  if (window.IUI) return;
 
-  const cfg = window.__T3UI_CONFIG__ || {
+  const cfg = window.__IUI_CONFIG__ || {
     v: 1,
     session: 'local',
     round: 1,
@@ -179,7 +179,7 @@
   /* ---------- Runtime State ---------- */
   const fields = new Map(); // name -> FieldRecord
   const displayComponents = []; // display-only components without name
-  const adHocValues = Object.create(null); // T3UI.set() without field registration
+  const adHocValues = Object.create(null); // IUI.set() without field registration
   const adHocTouched = new Set(); // ad-hoc keys touched (locally or from draft)
   const notes = Object.create(null); // name or name.subKey -> string
   const dirtyFields = new Set(); // fields with unsaved edits in THIS tab (separate from rec.touched!)
@@ -188,6 +188,7 @@
   const internalState = Object.create(null); // name -> draft-only internal state
   const definedTags = new Set();
   const changeListeners = new Set();
+  const hydrateListeners = new Set();
   const statusListeners = new Set();
   const devErrors = [];
 
@@ -197,16 +198,32 @@
   let localSeq = 0; // monotonic local edit counter
   let ackedLocalSeq = 0; // localSeq last successfully saved to server
   let hydratedOnce = false;
+  let hasUserInteraction = false;
+  let lastHydratePayload = null;
+  const markTrustedInteraction = ev => {
+    if (ev && ev.isTrusted) hasUserInteraction = true;
+  };
+  for (const eventName of ['pointerdown', 'keydown', 'click', 'submit', 'input']) {
+    window.addEventListener(eventName, markTrustedInteraction, { capture: true, passive: true });
+  }
   let isSilentPhase = false;
   let lastAppliedLock = null;
   let customSubmitLabel = null;
   let draftTimer = null;
-  let disconnectDismissed = false;
-  let disconnectOverlayEl = null;
+  let slowSubmitTimer = null;
+  let showSubmittingBanner = false;
+  let copiedNoticeTimer = null;
+  let showCopiedNotice = false;
+  let systemBarEl = null;
+  let systemMsgEl = null;
+  let systemActionsEl = null;
+  let copyDrawerEl = null;
+  let copyTextareaEl = null;
+  let lastSystemBarKey = '';
   let activeTransport = null; // { kind: 'local' | 'direct' | 'relay', base: string }
   let inFlightProbe = null;
-  const assetObjectUrls = new Map(); // 't3ui-asset://<round>/<file>' -> blob URL
-  const assetObjectUrlPromises = new Map(); // 't3ui-asset://<round>/<file>' -> Promise<string>
+  const assetObjectUrls = new Map(); // 'iui-asset://<round>/<file>' -> blob URL
+  const assetObjectUrlPromises = new Map(); // 'iui-asset://<round>/<file>' -> Promise<string>
 
   const status = {
     conn: 'connecting', // 'connecting' | 'connected' | 'disconnected' | 'never-connected' | 'wrong-machine' | 'host-offline'
@@ -231,22 +248,37 @@
     return localSeq > ackedLocalSeq;
   }
 
+  function getStatusSnapshot() {
+    return {
+      conn: status.conn,
+      transport: status.transportKind,
+      roundStatus: status.roundStatus,
+      locked: isLocked(),
+      submitting: status.submitting,
+      draftState: status.draftState,
+      error: status.error,
+      submittedAt: status.submittedAt,
+      notified: status.notified,
+      latestRound: status.latestRound,
+    };
+  }
+
   function reportDevError(msg) {
     // biome-ignore lint/suspicious/noConsole: surfaces validation errors in html_preview console
-    console.error(`[t3ui] ${msg}`);
+    console.error(`[iui] ${msg}`);
     if (!devErrors.includes(msg)) devErrors.push(msg);
     renderDevErrors();
   }
 
   function renderDevErrors() {
-    const root = document.getElementById('t3ui-root') || document.body;
+    const root = document.getElementById('iui-root') || document.body;
     if (!root || devErrors.length === 0) return;
     let strip = root.querySelector(':scope > .ui-dev-errors');
     if (!strip) {
       strip = el('div', 'ui-dev-errors');
       root.prepend(strip);
     }
-    strip.textContent = `t3ui validation error:\n• ${devErrors.join('\n• ')}`;
+    strip.textContent = `iui validation error:\n• ${devErrors.join('\n• ')}`;
   }
 
   function buildAnswersSnapshot() {
@@ -302,20 +334,49 @@
         fn({ name: changedName || null, value: val, state: snap });
       } catch (err) {
         // biome-ignore lint/suspicious/noConsole: surfaces extension listener failures during preview
-        console.error('[t3ui] change listener error:', err);
+        console.error('[iui] change listener error:', err);
       }
     }
   }
 
+  function emitHydrate({ fromDraft, fromPrevRound }) {
+    const snap = buildAnswersSnapshot();
+    lastHydratePayload = {
+      answers: deepClone(snap.answers),
+      notes: { ...snap.notes },
+      message: snap.message,
+      status: status.roundStatus,
+      locked: isLocked(),
+      fromDraft: Boolean(fromDraft),
+      fromPrevRound: Boolean(fromPrevRound),
+    };
+    const prevSilent = isSilentPhase;
+    isSilentPhase = true;
+    try {
+      for (const fn of hydrateListeners) {
+        try {
+          fn(deepClone(lastHydratePayload));
+        } catch (err) {
+          // biome-ignore lint/suspicious/noConsole: surfaces extension listener failures during preview
+          console.error('[iui] hydrate listener error:', err);
+        }
+      }
+    } finally {
+      isSilentPhase = prevSilent;
+    }
+  }
+
   function emitStatus() {
-    const copy = { ...status, locked: isLocked() };
-    updateDisconnectOverlay();
+    const root = document.getElementById('iui-root');
+    if (root) root.dataset.iuiStatus = status.roundStatus;
+    renderSystemBar();
+    const copy = getStatusSnapshot();
     for (const fn of statusListeners) {
       try {
         fn(copy);
       } catch (err) {
         // biome-ignore lint/suspicious/noConsole: surfaces extension listener failures during preview
-        console.error('[t3ui] status listener error:', err);
+        console.error('[iui] status listener error:', err);
       }
     }
   }
@@ -366,9 +427,7 @@
   }
 
   function isAcceptedHealth(data) {
-    return Boolean(
-      data && data.ok === true && (data.service === 'iui-for-t3code' || data.service === 't3ui'),
-    );
+    return Boolean(data && data.ok === true && data.service === 'iui-for-t3code');
   }
 
   async function probeCandidate(cand, allowRetry = true) {
@@ -401,12 +460,12 @@
 
   async function resolveAssetDisplayUrl(ref) {
     if (!ref || typeof ref !== 'string') return '';
-    if (!ref.startsWith('t3ui-asset://')) return ref;
+    if (!ref.startsWith('iui-asset://')) return ref;
     const cached = assetObjectUrls.get(ref);
     if (cached) return cached;
     const pending = assetObjectUrlPromises.get(ref);
     if (pending) return pending;
-    const match = /^t3ui-asset:\/\/(\d+)\/([^/?#]+)$/.exec(ref);
+    const match = /^iui-asset:\/\/(\d+)\/([^/?#]+)$/.exec(ref);
     if (!match || !activeTransport || !cfg.token) return '';
     const refRound = Number(match[1]);
     const file = decodeURIComponent(match[2]);
@@ -507,16 +566,19 @@
 
       if (res.status === 409) {
         const data = await res.json().catch(() => ({}));
-        if (data.status === 'superseded') {
-          status.roundStatus = 'superseded';
-          status.latestRound = data.latestRound || status.latestRound;
-          applyLockState();
-        } else if (data.status === 'submitted') {
-          status.roundStatus = 'submitted';
-          applyLockState();
-        }
         status.draftState = '';
-        emitStatus();
+        const refreshed = await probeAndHydrate();
+        if (!refreshed) {
+          if (data.status === 'superseded') {
+            status.roundStatus = 'superseded';
+            status.latestRound = data.latestRound || status.latestRound;
+            applyLockState();
+          } else if (data.status === 'submitted') {
+            status.roundStatus = 'submitted';
+            applyLockState();
+          }
+          emitStatus();
+        }
         return false;
       }
 
@@ -533,6 +595,7 @@
         serverRev = Number(data.rev || serverRev);
         if (data.draft) {
           mergeServerDraftIntoUntouched(data.draft);
+          emitHydrate({ fromDraft: true, fromPrevRound: false });
         }
         if (!isRetryAfterStale && !keepalive) {
           status.draftState = 'Syncing…';
@@ -556,6 +619,7 @@
       emitStatus();
       return true;
     } catch {
+      if (lastHydratePayload === null) emitHydrate({ fromDraft: false, fromPrevRound: false });
       markConnectionLost();
       return false;
     }
@@ -590,6 +654,9 @@
     if (candidates.length === 0 || !cfg.token) {
       status.conn = 'never-connected';
       status.online = false;
+      if (lastHydratePayload === null) {
+        emitHydrate({ fromDraft: false, fromPrevRound: false });
+      }
       emitStatus();
       return false;
     }
@@ -621,6 +688,9 @@
       } else {
         status.conn = status.everConnected ? 'disconnected' : 'never-connected';
       }
+      if (lastHydratePayload === null) {
+        emitHydrate({ fromDraft: false, fromPrevRound: false });
+      }
       emitStatus();
       return false;
     }
@@ -631,6 +701,7 @@
     try {
       const stateUrl = transportUrl(roundPath('state'), chosen);
       if (!stateUrl) {
+        if (lastHydratePayload === null) emitHydrate({ fromDraft: false, fromPrevRound: false });
         markConnectionLost();
         return false;
       }
@@ -649,6 +720,7 @@
             body: JSON.stringify({ token: cfg.token }),
           });
         } else if (d.offline) {
+          if (lastHydratePayload === null) emitHydrate({ fromDraft: false, fromPrevRound: false });
           markHostOffline();
           return false;
         }
@@ -656,6 +728,7 @@
       if (sRes.status === 503) {
         const d = await sRes.json().catch(() => ({}));
         if (d.offline) {
+          if (lastHydratePayload === null) emitHydrate({ fromDraft: false, fromPrevRound: false });
           markHostOffline();
           return false;
         }
@@ -663,6 +736,9 @@
       if (!sRes.ok) {
         status.online = false;
         status.conn = status.everConnected ? 'disconnected' : 'never-connected';
+        if (lastHydratePayload === null) {
+          emitHydrate({ fromDraft: false, fromPrevRound: false });
+        }
         emitStatus();
         return false;
       }
@@ -673,46 +749,50 @@
       status.online = true;
       status.conn = 'connected';
       status.error = '';
-      disconnectDismissed = false;
       status.roundStatus = data.status || 'open';
       status.latestRound = data.latestRound || cfg.round;
       status.submittedAt = data.submittedAt || null;
       status.notified = Boolean(data.notified);
 
-      applyServerState(data, !wasFirstHydrate);
+      const hydrateInfo = applyServerState(data, !wasFirstHydrate);
       applyLockState(wasFirstHydrate);
 
       if (status.roundStatus === 'open') {
         if (hasUnsavedLocalEdits()) {
           status.draftState = 'Saving…';
+          if (wasFirstHydrate || hydrateInfo.didApply) emitHydrate(hydrateInfo);
           emitChange(null);
           emitStatus();
           await flushDraft(localSeq, false, false);
           return true;
         }
-        const connectedLabel = chosen.kind === 'relay' ? 'Connected (relay)' : 'Connected';
-        status.draftState = data.draft ? 'Draft saved' : connectedLabel;
+        status.draftState = data.draft ? 'Draft saved' : '';
       } else {
         status.draftState = '';
       }
 
+      if (wasFirstHydrate || hydrateInfo.didApply) emitHydrate(hydrateInfo);
       emitChange(null);
       emitStatus();
       return true;
     } catch {
+      if (lastHydratePayload === null) emitHydrate({ fromDraft: false, fromPrevRound: false });
       markConnectionLost();
       return false;
     }
   }
 
-  function isNoteKeyMounted(noteKey) {
-    if (fields.has(noteKey)) return true;
+  function isNoteKeyKnown(noteKey) {
+    if (fields.has(noteKey) || Object.hasOwn(adHocValues, noteKey)) return true;
     const dot = noteKey.indexOf('.');
-    if (dot > 0 && fields.has(noteKey.slice(0, dot))) return true;
+    if (dot > 0) {
+      const rootKey = noteKey.slice(0, dot);
+      if (fields.has(rootKey) || Object.hasOwn(adHocValues, rootKey)) return true;
+    }
     return false;
   }
 
-  function applyNotesFromServer(serverNotes, clearMissing) {
+  function applyNotesFromServer(serverNotes, clearMissing, includeAllKeys = false) {
     if (clearMissing) {
       for (const k of Object.keys(notes)) {
         if (!dirtyNotes.has(k) && (!serverNotes || !Object.hasOwn(serverNotes, k))) {
@@ -724,7 +804,7 @@
     }
     if (serverNotes && typeof serverNotes === 'object') {
       for (const [k, v] of Object.entries(serverNotes)) {
-        if (!dirtyNotes.has(k) && isNoteKeyMounted(k)) {
+        if (!dirtyNotes.has(k) && (includeAllKeys || isNoteKeyKnown(k))) {
           notes[k] = v;
         }
       }
@@ -736,7 +816,7 @@
     isSilentPhase = true;
     try {
       const draftTouched = new Set(Array.isArray(draft.touched) ? draft.touched : []);
-      applyNotesFromServer(draft.notes, true);
+      applyNotesFromServer(draft.notes, true, true);
       if (typeof draft.message === 'string' && !dirtyMessage) {
         message = draft.message;
       }
@@ -768,6 +848,12 @@
         }
       }
       if (draft.answers) {
+        for (const k of Object.keys(adHocValues)) {
+          if (!fields.has(k) && !dirtyAdHoc.has(k) && !Object.hasOwn(draft.answers, k)) {
+            delete adHocValues[k];
+            adHocTouched.delete(k);
+          }
+        }
         for (const [k, v] of Object.entries(draft.answers)) {
           if (!fields.has(k) && !dirtyAdHoc.has(k)) {
             adHocValues[k] = v;
@@ -783,7 +869,7 @@
   function applyServerState(data, isReconnect) {
     const incomingRev = Number(data.draft?.rev || 0);
     if (isReconnect && status.roundStatus === 'open' && incomingRev <= serverRev) {
-      return;
+      return { didApply: false, fromDraft: false, fromPrevRound: false };
     }
 
     const prevSilent = isSilentPhase;
@@ -796,36 +882,67 @@
           for (const [k, v] of Object.entries(res.notes)) notes[k] = v;
         }
         message = typeof res.message === 'string' ? res.message : '';
+        const resAnswers = res.answers || {};
         const intMap = data.submittedInternal || {};
-        restoreFieldsFrom(res.answers || {}, {
+        restoreFieldsFrom(resAnswers, {
           fromDraft: true,
           fromPrevRound: false,
-          touchedSet: new Set(Object.keys(res.answers || {})),
+          touchedSet: new Set(Object.keys(resAnswers)),
           internalMap: intMap,
           skipLocallyTouched: false,
         });
+        for (const [k, v] of Object.entries(resAnswers)) {
+          if (!fields.has(k)) {
+            adHocValues[k] = v;
+            adHocTouched.add(k);
+          }
+        }
         serverRev = Math.max(serverRev, incomingRev);
-        return;
+        return { didApply: true, fromDraft: true, fromPrevRound: false };
       }
 
       const draft = data.draft || null;
       const draftTouched = new Set(Array.isArray(draft?.touched) ? draft.touched : []);
+      let carriedFromPrev = false;
 
-      // Notes hydration:
-      // - If current round has a draft, its notes are authoritative (including server-side deletions!).
-      // - Only fall back to prevNotes when NO draft exists yet, and only for currently mounted fields.
-      if (draft) {
-        applyNotesFromServer(draft.notes, true);
-      } else if (cfg.round > 1 && data.prevNotes && typeof data.prevNotes === 'object') {
-        for (const [k, v] of Object.entries(data.prevNotes)) {
-          if (!dirtyNotes.has(k) && isNoteKeyMounted(k) && notes[k] === undefined) {
-            notes[k] = v;
+      if (draft && typeof draft.message === 'string' && !dirtyMessage) {
+        message = draft.message;
+      }
+
+      if (draft && draft.answers) {
+        for (const k of Object.keys(adHocValues)) {
+          if (!fields.has(k) && !dirtyAdHoc.has(k) && !Object.hasOwn(draft.answers, k)) {
+            delete adHocValues[k];
+            adHocTouched.delete(k);
+          }
+        }
+        for (const [k, v] of Object.entries(draft.answers)) {
+          if (!fields.has(k) && !dirtyAdHoc.has(k)) {
+            adHocValues[k] = v;
+            if (draftTouched.has(k)) adHocTouched.add(k);
+          }
+        }
+      } else if (cfg.round > 1 && data.prevAnswers && typeof data.prevAnswers === 'object') {
+        for (const [k, v] of Object.entries(data.prevAnswers)) {
+          if (!fields.has(k) && !dirtyAdHoc.has(k) && !Object.hasOwn(adHocValues, k)) {
+            adHocValues[k] = deepClone(v);
+            carriedFromPrev = true;
           }
         }
       }
 
-      if (draft && typeof draft.message === 'string' && !dirtyMessage) {
-        message = draft.message;
+      // Notes hydration:
+      // - If current round has a draft, its notes are authoritative (including server-side deletions!).
+      // - Only fall back to prevNotes when NO draft exists yet, and only for known fields/ad-hoc keys.
+      if (draft) {
+        applyNotesFromServer(draft.notes, true, true);
+      } else if (cfg.round > 1 && data.prevNotes && typeof data.prevNotes === 'object') {
+        for (const [k, v] of Object.entries(data.prevNotes)) {
+          if (!dirtyNotes.has(k) && isNoteKeyKnown(k) && notes[k] === undefined) {
+            notes[k] = v;
+            carriedFromPrev = true;
+          }
+        }
       }
 
       // Restore precedence per field:
@@ -868,6 +985,7 @@
           ((data.prevAnswers && Object.hasOwn(data.prevAnswers, name)) ||
             (data.prevInternal && Object.hasOwn(data.prevInternal, name)))
         ) {
+          carriedFromPrev = true;
           const prevVal = data.prevAnswers ? data.prevAnswers[name] : undefined;
           const prevInt = data.prevInternal?.[name];
           if (prevInt !== undefined) internalState[name] = deepClone(prevInt);
@@ -884,16 +1002,8 @@
         }
       }
 
-      if (draft && draft.answers) {
-        for (const [k, v] of Object.entries(draft.answers)) {
-          if (!fields.has(k) && !dirtyAdHoc.has(k)) {
-            adHocValues[k] = v;
-            if (draftTouched.has(k)) adHocTouched.add(k);
-          }
-        }
-      }
-
       serverRev = Math.max(serverRev, incomingRev);
+      return { didApply: true, fromDraft: Boolean(draft), fromPrevRound: carriedFromPrev };
     } finally {
       isSilentPhase = prevSilent;
     }
@@ -937,67 +1047,317 @@
     return out;
   }
 
-  /* ---------- Disconnect Blur Overlay ---------- */
-  function updateDisconnectOverlay() {
-    const root = document.getElementById('t3ui-root');
+  /* ---------- Auto-Injected Sticky Top System Bar ---------- */
+  function ensureSystemBar() {
+    if (systemBarEl) return;
+    const root = document.getElementById('iui-root') || document.body;
     if (!root) return;
-    const show = status.conn === 'disconnected' && !disconnectDismissed && !isLocked();
-    const wasHidden = !disconnectOverlayEl || disconnectOverlayEl.hidden;
-    root.classList.toggle('is-disconnected', show);
-    if (show) {
-      if (!disconnectOverlayEl) {
-        disconnectOverlayEl = el('div', 'ui-disconnect-overlay');
-        const card = el('div', 'ui-disconnect-card');
-        card.appendChild(el('div', 'ui-disconnect-title', 'Connection lost with server'));
-        card.appendChild(
-          el(
-            'p',
-            'ui-muted',
-            'Your answers are still here. Reconnect once the local server is running, or copy your answers to paste in chat.',
-          ),
-        );
-        const actions = el('div', 'ui-row');
-        const reconBtn = el('button', 'ui-btn ui-btn-primary', 'Reconnect');
-        reconBtn.type = 'button';
-        reconBtn.addEventListener('click', async () => {
-          reconBtn.disabled = true;
-          reconBtn.textContent = 'Reconnecting…';
-          await probeAndHydrate();
-          reconBtn.disabled = false;
-          reconBtn.textContent = 'Reconnect';
-        });
-        const copyBtn = el('button', 'ui-btn', 'Copy answers');
-        copyBtn.type = 'button';
-        copyBtn.addEventListener('click', () => {
-          disconnectDismissed = true;
-          updateDisconnectOverlay();
-          triggerCopyFallback();
-        });
-        const dismissBtn = el('button', 'ui-btn ui-btn-ghost', 'Continue offline');
-        dismissBtn.type = 'button';
-        dismissBtn.addEventListener('click', () => {
-          disconnectDismissed = true;
-          updateDisconnectOverlay();
-        });
-        actions.append(reconBtn, copyBtn, dismissBtn);
-        card.appendChild(actions);
-        disconnectOverlayEl.appendChild(card);
-        root.appendChild(disconnectOverlayEl);
+
+    systemBarEl = el('div', 'iui-system-bar');
+    systemBarEl.hidden = true;
+    systemBarEl.setAttribute('role', 'status');
+    systemBarEl.setAttribute('aria-live', 'polite');
+    systemMsgEl = el('div', 'iui-system-msg');
+    systemActionsEl = el('div', 'iui-system-actions');
+    systemBarEl.append(systemMsgEl, systemActionsEl);
+
+    copyDrawerEl = el('div', 'iui-copy-drawer');
+    copyDrawerEl.hidden = true;
+    const drawerHead = el('div', 'ui-submit-bar');
+    drawerHead.appendChild(
+      el('span', 'ui-muted', 'Press ⌘C / Ctrl+C to copy, then paste into chat:'),
+    );
+    const closeDrawerBtn = el('button', 'ui-btn ui-btn-sm ui-btn-ghost', 'Close');
+    closeDrawerBtn.type = 'button';
+    closeDrawerBtn.addEventListener('click', () => {
+      copyDrawerEl.hidden = true;
+    });
+    drawerHead.appendChild(closeDrawerBtn);
+    copyTextareaEl = el('textarea', 'ui-textarea');
+    copyTextareaEl.readOnly = true;
+    copyDrawerEl.append(drawerHead, copyTextareaEl);
+
+    const devStrip = root.querySelector(':scope > .ui-dev-errors');
+    if (devStrip && devStrip.nextSibling) {
+      root.insertBefore(systemBarEl, devStrip.nextSibling);
+      root.insertBefore(copyDrawerEl, systemBarEl.nextSibling);
+    } else if (devStrip) {
+      root.append(systemBarEl, copyDrawerEl);
+    } else {
+      root.prepend(systemBarEl, copyDrawerEl);
+    }
+  }
+
+  function hasNativeT3Submit() {
+    return Boolean(window.t3 && typeof window.t3.submit === 'function');
+  }
+
+  function canSubmitViaNativeT3() {
+    if (!hasNativeT3Submit()) return false;
+    for (const rec of fields.values()) {
+      if (typeof rec.hasBinaryData === 'function' && rec.hasBinaryData()) return false;
+    }
+    const { text, hadImages } = buildCopyText();
+    return !hadImages && text.length <= 15000;
+  }
+
+  async function doCopyAnswers(feedbackBtn) {
+    ensureSystemBar();
+    const { text } = buildCopyText();
+    const prevFocus = document.activeElement;
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {}
+    }
+    if (!copied && copyTextareaEl && copyDrawerEl) {
+      try {
+        copyTextareaEl.value = text;
+        copyDrawerEl.hidden = false;
+        copyTextareaEl.focus({ preventScroll: true });
+        copyTextareaEl.select();
+        copied = document.execCommand('copy');
+      } catch {}
+    }
+    if (copied) {
+      if (copyDrawerEl) copyDrawerEl.hidden = true;
+      if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+        try {
+          prevFocus.focus({ preventScroll: true });
+        } catch {}
       }
-      disconnectOverlayEl.hidden = false;
-      if (wasHidden) {
-        const card = disconnectOverlayEl.querySelector('.ui-disconnect-card');
-        if (card && typeof card.scrollIntoView === 'function') {
-          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+      if (feedbackBtn) {
+        const prevLabel = feedbackBtn.textContent;
+        feedbackBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          if (feedbackBtn.isConnected) feedbackBtn.textContent = prevLabel;
+        }, 1800);
+      } else {
+        showCopiedNotice = true;
+        if (copiedNoticeTimer) clearTimeout(copiedNoticeTimer);
+        copiedNoticeTimer = setTimeout(() => {
+          copiedNoticeTimer = null;
+          showCopiedNotice = false;
+          emitStatus();
+        }, 2200);
+        emitStatus();
       }
-    } else if (disconnectOverlayEl) {
-      disconnectOverlayEl.hidden = true;
+      return true;
+    }
+    if (copyTextareaEl && copyDrawerEl) {
+      copyTextareaEl.value = text;
+      copyDrawerEl.hidden = false;
+      copyTextareaEl.focus();
+      copyTextareaEl.select();
+    }
+    return false;
+  }
+
+  function renderSystemBar() {
+    ensureSystemBar();
+    if (!systemBarEl || !systemMsgEl || !systemActionsEl) return;
+
+    let barKind = '';
+    let dotKind = '';
+    let textParts = null; // [{ strong?: boolean, text: string }]
+    let actions = []; // [{ label, primary?, onClick }]
+
+    if (status.roundStatus === 'superseded') {
+      barKind = 'is-warn';
+      dotKind = 'is-warn';
+      textParts = [{ text: `Replaced by round ${status.latestRound}.` }];
+      if (copyDrawerEl) copyDrawerEl.hidden = true;
+    } else if (status.roundStatus === 'submitted') {
+      if (status.notified) {
+        const t = formatTime(status.submittedAt);
+        barKind = 'is-ok';
+        dotKind = 'is-ok';
+        textParts = [
+          { strong: true, text: t ? `Sent ${t}` : 'Sent' },
+          { text: ' · Agent notified' },
+        ];
+      } else {
+        barKind = 'is-warn';
+        dotKind = 'is-warn';
+        textParts = [{ text: 'Saved, but your agent was not notified. Say "done" in chat.' }];
+      }
+      if (copyDrawerEl) copyDrawerEl.hidden = true;
+    } else if (status.submitting && showSubmittingBanner) {
+      barKind = 'is-info';
+      dotKind = '';
+      textParts = [{ text: 'Sending to agent…' }];
+    } else if (showCopiedNotice) {
+      barKind = 'is-ok';
+      dotKind = 'is-ok';
+      textParts = [{ text: 'Answers copied. Paste into chat.' }];
+    } else if (status.error) {
+      const nativeAvailable = canSubmitViaNativeT3();
+      barKind = 'is-err';
+      dotKind = 'is-err';
+      textParts = [{ text: status.error }];
+      if (!status.online) {
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+      }
+      if (nativeAvailable) {
+        actions.push({
+          label: 'Send directly',
+          primary: true,
+          onClick: () => void submitFlow(),
+        });
+        actions.push({ label: 'Copy answers', onClick: btn => void doCopyAnswers(btn) });
+      } else {
+        actions.push({
+          label: 'Copy answers',
+          primary: true,
+          onClick: btn => void doCopyAnswers(btn),
+        });
+      }
+    } else if (status.forceSubmitPending) {
+      barKind = 'is-warn';
+      dotKind = 'is-warn';
+      textParts = [{ text: 'Some required fields need attention.' }];
+      actions.push({
+        label: 'Send anyway',
+        primary: true,
+        onClick: () => void submitFlow(undefined, { force: true }),
+      });
+    } else if (status.conn === 'host-offline') {
+      const nativeAvailable = canSubmitViaNativeT3();
+      barKind = 'is-warn';
+      dotKind = 'is-warn';
+      if (nativeAvailable) {
+        textParts = [{ text: 'Host machine is offline. Retry when awake, or send directly.' }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Send directly',
+          primary: true,
+          onClick: () => void submitFlow(),
+        });
+      } else {
+        textParts = [{ text: 'Host machine is offline. Retry when awake, or copy answers.' }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Copy answers',
+          primary: true,
+          onClick: btn => void doCopyAnswers(btn),
+        });
+      }
+    } else if (status.conn === 'wrong-machine') {
+      const nativeAvailable = canSubmitViaNativeT3();
+      barKind = 'is-warn';
+      dotKind = 'is-warn';
+      if (nativeAvailable) {
+        textParts = [
+          { text: 'This round belongs to another machine. Send directly or copy answers.' },
+        ];
+        actions.push({
+          label: 'Send directly',
+          primary: true,
+          onClick: () => void submitFlow(),
+        });
+        actions.push({ label: 'Copy answers', onClick: btn => void doCopyAnswers(btn) });
+      } else {
+        textParts = [{ text: 'This round belongs to another machine. Copy answers into chat.' }];
+        actions.push({
+          label: 'Copy answers',
+          primary: true,
+          onClick: btn => void doCopyAnswers(btn),
+        });
+      }
+    } else if (status.conn === 'never-connected') {
+      const nativeAvailable = canSubmitViaNativeT3();
+      barKind = 'is-warn';
+      dotKind = 'is-warn';
+      if (nativeAvailable) {
+        textParts = [{ text: 'Remote server unavailable. Send directly to thread.' }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Send directly',
+          primary: true,
+          onClick: () => void submitFlow(),
+        });
+      } else {
+        textParts = [{ text: "Can't reach your agent from this device. Retry, or copy answers." }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Copy answers',
+          primary: true,
+          onClick: btn => void doCopyAnswers(btn),
+        });
+      }
+    } else if (status.conn === 'disconnected') {
+      const nativeAvailable = canSubmitViaNativeT3();
+      barKind = 'is-err';
+      dotKind = 'is-err';
+      if (nativeAvailable) {
+        textParts = [{ text: 'Connection lost. Retry, or send directly to thread.' }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Send directly',
+          primary: true,
+          onClick: () => void submitFlow(),
+        });
+        actions.push({ label: 'Copy answers', onClick: btn => void doCopyAnswers(btn) });
+      } else {
+        textParts = [{ text: 'Connection lost. Retry when back, or copy answers.' }];
+        actions.push({ label: 'Retry', onClick: () => void probeAndHydrate() });
+        actions.push({
+          label: 'Copy answers',
+          primary: true,
+          onClick: btn => void doCopyAnswers(btn),
+        });
+      }
+    }
+
+    if (textParts === null) {
+      systemBarEl.hidden = true;
+      lastSystemBarKey = '';
+      return;
+    }
+
+    const nextKey = JSON.stringify({
+      barKind,
+      dotKind,
+      textParts,
+      actionLabels: actions.map(a => `${a.label}:${a.primary ? 1 : 0}`),
+      submitting: status.submitting,
+    });
+    systemBarEl.hidden = false;
+    if (nextKey === lastSystemBarKey) return;
+    lastSystemBarKey = nextKey;
+
+    systemBarEl.className = barKind ? `iui-system-bar ${barKind}` : 'iui-system-bar';
+    systemMsgEl.textContent = '';
+    const dot = el('span', dotKind ? `ui-dot ${dotKind}` : 'ui-dot');
+    const textWrap = el('span', '');
+    for (const part of textParts) {
+      if (part.strong) {
+        textWrap.appendChild(el('strong', '', part.text));
+      } else {
+        textWrap.appendChild(document.createTextNode(part.text));
+      }
+    }
+    systemMsgEl.append(dot, textWrap);
+
+    systemActionsEl.textContent = '';
+    systemActionsEl.hidden = actions.length === 0;
+    for (const act of actions) {
+      const btn = el(
+        'button',
+        act.primary ? 'ui-btn ui-btn-primary ui-btn-sm' : 'ui-btn ui-btn-sm',
+        act.label,
+      );
+      btn.type = 'button';
+      btn.disabled = status.submitting;
+      btn.addEventListener('click', () => act.onClick(btn));
+      systemActionsEl.appendChild(btn);
     }
   }
 
   /* ---------- Validation & Submit ---------- */
-  function validateAllFields() {
+  function validateAllFields({ paint = true } = {}) {
     const unanswered = [];
     const invalid = {};
     let firstBadEl = null;
@@ -1018,10 +1378,12 @@
         if (errMsg) invalid[name] = errMsg;
       }
 
-      if (rec.shellEl) rec.shellEl.classList.toggle('is-invalid', Boolean(errMsg));
-      if (rec.errorEl) {
-        rec.errorEl.textContent = errMsg || '';
-        rec.errorEl.hidden = !errMsg;
+      if (paint) {
+        if (rec.shellEl) rec.shellEl.classList.toggle('is-invalid', Boolean(errMsg));
+        if (rec.errorEl) {
+          rec.errorEl.textContent = errMsg || '';
+          rec.errorEl.hidden = !errMsg;
+        }
       }
       if (errMsg && !firstBadEl) {
         firstBadEl = rec.shellEl || rec.el;
@@ -1041,7 +1403,7 @@
 
   function buildCopyText() {
     const snap = buildAnswersSnapshot();
-    const { unanswered, invalid } = validateAllFields();
+    const { unanswered, invalid } = validateAllFields({ paint: false });
     const tracker = { stripped: false };
     const cleanAnswers = stripImagesForCopy(snap.answers, tracker);
     for (const rec of fields.values()) {
@@ -1069,29 +1431,80 @@
     };
   }
 
-  let copyFallbackHandler = null;
-  function triggerCopyFallback() {
-    if (typeof copyFallbackHandler === 'function') copyFallbackHandler();
+  function beginSubmittingUi() {
+    status.submitting = true;
+    status.error = '';
+    showSubmittingBanner = false;
+    if (slowSubmitTimer) clearTimeout(slowSubmitTimer);
+    slowSubmitTimer = setTimeout(() => {
+      slowSubmitTimer = null;
+      if (status.submitting) {
+        showSubmittingBanner = true;
+        emitStatus();
+      }
+    }, 300);
+    emitStatus();
   }
 
-  async function performSubmit() {
-    if (isLocked() || status.submitting) return;
-    const { unanswered, invalid, firstBadEl } = validateAllFields();
-    const hasProblems = unanswered.length > 0 || Object.keys(invalid).length > 0;
-
-    if (hasProblems && !status.forceSubmitPending) {
-      status.forceSubmitPending = true;
-      emitStatus();
-      if (firstBadEl && typeof firstBadEl.scrollIntoView === 'function') {
-        firstBadEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-      return;
+  function endSubmittingUi() {
+    if (slowSubmitTimer) {
+      clearTimeout(slowSubmitTimer);
+      slowSubmitTimer = null;
     }
+    showSubmittingBanner = false;
+    status.submitting = false;
+  }
 
+  function applyAnswerValue(rawName, value, opts = {}) {
+    if (!rawName) return;
+    const key = String(rawName).trim();
+    if (!key) return;
+    const shouldTouch =
+      opts.touch !== undefined ? Boolean(opts.touch) : !isSilentPhase && hasUserInteraction;
+
+    if (fields.has(key)) {
+      const rec = fields.get(key);
+      rec.value = value;
+      if (shouldTouch) {
+        rec.touched = true;
+        dirtyFields.add(key);
+      }
+      clearFieldError(rec);
+      if (typeof rec.restore === 'function') {
+        const prevSilent = isSilentPhase;
+        isSilentPhase = true;
+        try {
+          rec.restore(value, {
+            fromDraft: false,
+            fromPrevRound: false,
+            notes: collectFieldNotes(key),
+          });
+        } finally {
+          isSilentPhase = prevSilent;
+        }
+      }
+    } else {
+      if (value === undefined) {
+        delete adHocValues[key];
+      } else {
+        adHocValues[key] = value;
+      }
+      if (shouldTouch) {
+        adHocTouched.add(key);
+        dirtyAdHoc.add(key);
+      }
+    }
+    if (!isSilentPhase) {
+      emitChange(key);
+      if (!opts.skipDraft && shouldTouch) scheduleDraft();
+    }
+  }
+
+  async function performDaemonSubmit(unanswered, invalid) {
     const url = transportUrl(roundPath('submit'));
     if (!url) {
       markConnectionLost();
-      return;
+      return { ok: false, reason: 'offline' };
     }
 
     if (draftTimer) {
@@ -1099,9 +1512,7 @@
       draftTimer = null;
     }
 
-    status.submitting = true;
-    status.error = '';
-    emitStatus();
+    beginSubmittingUi();
 
     const snap = buildAnswersSnapshot();
     const rawAnswers = { ...snap.answers };
@@ -1113,10 +1524,10 @@
         }
       }
     } catch (err) {
-      status.submitting = false;
+      endSubmittingUi();
       status.error = `Could not prepare submission: ${err?.message || 'export failed'}`;
       emitStatus();
-      return;
+      return { ok: false, reason: 'error', error: status.error };
     }
 
     const wireAnswers = await serializeForWire(rawAnswers);
@@ -1152,18 +1563,29 @@
     };
 
     const reconcileAfterUncertainSubmit = async fallbackMark => {
-      await probeAndHydrate();
-      if (isLocked()) return;
+      const reconnected = await probeAndHydrate();
+      if (isLocked()) {
+        return {
+          ok: status.roundStatus === 'submitted',
+          transport: status.transportKind || undefined,
+          reason: status.roundStatus === 'submitted' ? undefined : 'locked',
+        };
+      }
+      if (reconnected) {
+        status.error = 'Submit did not complete. Please try again.';
+        emitStatus();
+        return { ok: false, reason: 'error', error: status.error };
+      }
       fallbackMark();
+      return { ok: false, reason: status.conn === 'host-offline' ? 'host-offline' : 'offline' };
     };
 
     let res;
     try {
       res = await postSubmitOnce();
     } catch {
-      status.submitting = false;
-      await reconcileAfterUncertainSubmit(() => markConnectionLost());
-      return;
+      endSubmittingUi();
+      return reconcileAfterUncertainSubmit(() => markConnectionLost());
     }
 
     if (res.status === 503) {
@@ -1173,55 +1595,75 @@
         try {
           res = await postSubmitOnce();
         } catch {
-          status.submitting = false;
-          await reconcileAfterUncertainSubmit(() => markConnectionLost());
-          return;
+          endSubmittingUi();
+          return reconcileAfterUncertainSubmit(() => markConnectionLost());
         }
       } else {
-        status.submitting = false;
-        await reconcileAfterUncertainSubmit(() => {
+        endSubmittingUi();
+        return reconcileAfterUncertainSubmit(() => {
           if (d.offline) {
             markHostOffline();
           } else {
             markConnectionLost();
           }
         });
-        return;
       }
     }
 
     if (res.status === 503 || res.status === 504) {
       const d = await res.json().catch(() => ({}));
-      status.submitting = false;
-      await reconcileAfterUncertainSubmit(() => {
+      endSubmittingUi();
+      return reconcileAfterUncertainSubmit(() => {
         if (d.offline) {
           markHostOffline();
         } else {
           markConnectionLost();
         }
       });
-      return;
     }
 
     if (res.status === 409) {
       const d = await res.json().catch(() => ({}));
-      status.roundStatus = d.status === 'superseded' ? 'superseded' : 'submitted';
-      status.latestRound = d.latestRound || status.latestRound;
-      status.submitting = false;
-      applyLockState();
-      emitStatus();
-      return;
+      endSubmittingUi();
+      const refreshed = await probeAndHydrate();
+      if (!refreshed) {
+        status.roundStatus = d.status === 'superseded' ? 'superseded' : 'submitted';
+        status.latestRound = d.latestRound || status.latestRound;
+        applyLockState();
+        emitStatus();
+      }
+      return {
+        ok: status.roundStatus === 'submitted',
+        reason: status.roundStatus === 'submitted' ? undefined : 'superseded',
+      };
     }
 
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      status.submitting = false;
+      endSubmittingUi();
       status.error = d.error || `Submit failed (HTTP ${res.status})`;
       emitStatus();
-      return;
+      return { ok: false, reason: 'error', error: status.error };
     }
 
     const data = await res.json().catch(() => ({}));
+    if (data.alreadySubmitted === true) {
+      endSubmittingUi();
+      const refreshed = await probeAndHydrate();
+      if (!refreshed) {
+        status.roundStatus = 'submitted';
+        // biome-ignore lint/plugin/no-date: fallback ISO timestamp inside browser-only iframe script
+        status.submittedAt = data.submittedAt || new Date().toISOString();
+        status.notified = Boolean(data.notified);
+        status.draftState = '';
+        status.error = '';
+        status.forceSubmitPending = false;
+        applyLockState();
+        emitStatus();
+      }
+      return { ok: true, transport: status.transportKind || 'local', alreadySubmitted: true };
+    }
+
     status.roundStatus = 'submitted';
     // biome-ignore lint/plugin/no-date: fallback ISO timestamp inside browser-only iframe script
     status.submittedAt = data.submittedAt || new Date().toISOString();
@@ -1229,10 +1671,114 @@
     status.draftState = '';
     status.error = '';
     status.forceSubmitPending = false;
-    status.submitting = false;
+    endSubmittingUi();
     ackedLocalSeq = localSeq;
     applyLockState();
     emitStatus();
+    return { ok: true, transport: status.transportKind || 'local' };
+  }
+
+  async function performNativeT3Submit(unanswered, invalid) {
+    const snap = buildAnswersSnapshot();
+    const payload = {
+      v: 1,
+      session: cfg.session,
+      round: cfg.round,
+      answers: stripBinariesForDraft(snap.answers),
+      notes: snap.notes,
+      message: snap.message,
+      untouched: snap.untouched,
+      unanswered,
+      invalid,
+    };
+    beginSubmittingUi();
+    try {
+      const summary = cfg.title ? `Submitted: ${cfg.title}` : `Submitted round ${cfg.round}`;
+      await window.t3.submit(payload, { label: summary.slice(0, 240) });
+      status.roundStatus = 'submitted';
+      // biome-ignore lint/plugin/no-date: browser-only ISO timestamp inside inlined iframe script
+      status.submittedAt = new Date().toISOString();
+      status.notified = true;
+      status.transportKind = 'native';
+      status.draftState = '';
+      status.forceSubmitPending = false;
+      endSubmittingUi();
+      applyLockState();
+      emitStatus();
+      return { ok: true, transport: 'native' };
+    } catch (err) {
+      endSubmittingUi();
+      status.error = err?.message || 'Could not submit natively; use Copy answers instead.';
+      emitStatus();
+      return { ok: false, reason: 'error', error: status.error };
+    }
+  }
+
+  async function submitFlow(extraAnswers, opts = {}) {
+    if (isLocked()) return { ok: false, reason: 'locked' };
+    if (status.submitting) return { ok: false, reason: 'submitting' };
+    if (!hasUserInteraction) {
+      reportDevError('IUI.submit() must be called from a user interaction (click, tap, or key).');
+      return { ok: false, reason: 'no-user-activation' };
+    }
+
+    let mergedExtras = false;
+    if (extraAnswers && typeof extraAnswers === 'object' && !Array.isArray(extraAnswers)) {
+      for (const [k, v] of Object.entries(extraAnswers)) {
+        applyAnswerValue(k, v, { touch: true, skipDraft: true });
+        mergedExtras = true;
+      }
+    }
+    if (opts && opts.notes && typeof opts.notes === 'object' && !Array.isArray(opts.notes)) {
+      for (const [k, v] of Object.entries(opts.notes)) {
+        const str = String(v ?? '');
+        dirtyNotes.add(k);
+        if (str.trim() === '') {
+          delete notes[k];
+        } else {
+          notes[k] = str;
+        }
+        mergedExtras = true;
+      }
+    }
+    if (opts && typeof opts.message === 'string') {
+      dirtyMessage = true;
+      message = opts.message;
+      mergedExtras = true;
+    }
+    if (mergedExtras) {
+      localSeq += 1;
+      status.forceSubmitPending = false;
+      status.error = '';
+    }
+
+    if (status.conn === 'connecting' || inFlightProbe) {
+      await probeAndHydrate();
+      if (isLocked()) return { ok: false, reason: 'locked' };
+      if (status.submitting) return { ok: false, reason: 'submitting' };
+    }
+
+    const { unanswered, invalid, firstBadEl } = validateAllFields();
+    const hasProblems = unanswered.length > 0 || Object.keys(invalid).length > 0;
+    const allowForce = opts?.force === true;
+
+    if (hasProblems && !allowForce) {
+      status.forceSubmitPending = true;
+      emitStatus();
+      if (firstBadEl && typeof firstBadEl.scrollIntoView === 'function') {
+        firstBadEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return { ok: false, reason: 'validation', unanswered, invalid };
+    }
+
+    if (status.conn === 'connected') {
+      return performDaemonSubmit(unanswered, invalid);
+    }
+    if (canSubmitViaNativeT3()) {
+      return performNativeT3Submit(unanswered, invalid);
+    }
+    const copied = await doCopyAnswers();
+    return { ok: false, reason: copied ? 'copied' : 'copy-drawer' };
   }
 
   /* ---------- Field Shell & Registration ---------- */
@@ -1430,10 +1976,10 @@
 
     class DefinedComponent extends HTMLElement {
       connectedCallback() {
-        if (this._t3uiMounted) return;
+        if (this._iuiMounted) return;
         onReady(() => {
-          if (this._t3uiMounted) return;
-          this._t3uiMounted = true;
+          if (this._iuiMounted) return;
+          this._iuiMounted = true;
 
           if (allowedAttrs) {
             for (const attr of Array.from(this.attributes)) {
@@ -1524,20 +2070,20 @@
     customElements.define(cleanTag, DefinedComponent);
   }
 
-  /* ---------- Public window.T3UI (6 members) ---------- */
-  const T3UI = {
+  /* ---------- Public window.IUI ---------- */
+  const IUI = {
     define(tag, def) {
       if (!def || typeof def.mount !== 'function') {
-        throw new Error(`T3UI.define("${tag}", { mount }) requires a mount function.`);
+        throw new Error(`IUI.define("${tag}", { mount }) requires a mount function.`);
       }
       registerComponent(tag, def, false);
     },
 
     field(opts) {
-      if (!opts || !opts.name) throw new Error('T3UI.field({ name }) requires a name.');
+      if (!opts || !opts.name) throw new Error('IUI.field({ name }) requires a name.');
       const name = String(opts.name).trim();
       if (fields.has(name)) {
-        reportDevError(`Duplicate field name "${name}" in T3UI.field().`);
+        reportDevError(`Duplicate field name "${name}" in IUI.field().`);
         return makeFieldHandle(fields.get(name));
       }
       const rec = {
@@ -1562,44 +2108,9 @@
       return makeFieldHandle(rec);
     },
 
-    set(name, value) {
-      if (!name) return;
-      const key = String(name).trim();
-      if (fields.has(key)) {
-        const rec = fields.get(key);
-        rec.value = value;
-        if (!isSilentPhase && hydratedOnce) {
-          rec.touched = true;
-          dirtyFields.add(key);
-        }
-        if (typeof rec.restore === 'function') {
-          const prevSilent = isSilentPhase;
-          isSilentPhase = true;
-          try {
-            rec.restore(value, {
-              fromDraft: false,
-              fromPrevRound: false,
-              notes: collectFieldNotes(key),
-            });
-          } finally {
-            isSilentPhase = prevSilent;
-          }
-        }
-      } else {
-        if (value === undefined) {
-          delete adHocValues[key];
-        } else {
-          adHocValues[key] = value;
-        }
-        if (hydratedOnce && !isSilentPhase) {
-          adHocTouched.add(key);
-          dirtyAdHoc.add(key);
-        }
-      }
-      if (!isSilentPhase) {
-        emitChange(key);
-        if (hydratedOnce) scheduleDraft();
-      }
+    set(name, value, opts = {}) {
+      if (isLocked() && !isSilentPhase) return;
+      applyAnswerValue(name, value, opts);
     },
 
     get(name) {
@@ -1609,10 +2120,91 @@
       return adHocValues[key];
     },
 
+    note(name, text) {
+      if (!name) return '';
+      const key = String(name).trim();
+      if (arguments.length < 2 || text === undefined) {
+        return notes[key] || '';
+      }
+      if (isLocked() && !isSilentPhase) return notes[key] || '';
+      const str = String(text ?? '');
+      if (!isSilentPhase) dirtyNotes.add(key);
+      if (str.trim() === '') {
+        delete notes[key];
+      } else {
+        notes[key] = str;
+      }
+      const rec = fields.get(key);
+      if (rec && rec.noteInput && rec.noteInput.value !== str) rec.noteInput.value = str;
+      if (!isSilentPhase) {
+        emitChange(key);
+        scheduleDraft();
+      }
+      return str;
+    },
+
+    message(text) {
+      if (arguments.length < 1 || text === undefined) return message;
+      if (isLocked() && !isSilentPhase) return message;
+      dirtyMessage = true;
+      message = String(text ?? '');
+      if (!isSilentPhase) {
+        emitChange(null);
+        scheduleDraft();
+      }
+      return message;
+    },
+
+    draft() {
+      const snap = buildAnswersSnapshot();
+      return {
+        answers: deepClone(snap.answers),
+        notes: { ...snap.notes },
+        message: snap.message,
+        touched: [...snap.touched],
+        untouched: [...snap.untouched],
+      };
+    },
+
+    submit(answers, opts) {
+      return submitFlow(answers, opts);
+    },
+
+    status() {
+      return getStatusSnapshot();
+    },
+
+    copy() {
+      return doCopyAnswers();
+    },
+
     on(event, fn) {
-      if (event !== 'change' || typeof fn !== 'function') return () => {};
-      changeListeners.add(fn);
-      return () => changeListeners.delete(fn);
+      if (typeof fn !== 'function') return () => {};
+      if (event === 'change') {
+        changeListeners.add(fn);
+        return () => changeListeners.delete(fn);
+      }
+      if (event === 'status') {
+        statusListeners.add(fn);
+        return () => statusListeners.delete(fn);
+      }
+      if (event === 'hydrate') {
+        hydrateListeners.add(fn);
+        if (lastHydratePayload !== null) {
+          const prevSilent = isSilentPhase;
+          isSilentPhase = true;
+          try {
+            fn(deepClone(lastHydratePayload));
+          } catch (err) {
+            // biome-ignore lint/suspicious/noConsole: surfaces extension listener failures during preview
+            console.error('[iui] hydrate listener error:', err);
+          } finally {
+            isSilentPhase = prevSilent;
+          }
+        }
+        return () => hydrateListeners.delete(fn);
+      }
+      return () => {};
     },
 
     submitLabel(strOrFn) {
@@ -1621,7 +2213,7 @@
     },
   };
 
-  window.T3UI = Object.freeze(T3UI);
+  window.IUI = Object.freeze(IUI);
 
   /* ================================================================
    * CORE COMPONENT 1: <ui-choice>
@@ -2123,8 +2715,8 @@
         if (left || right) {
           const poles = el('div', 'ui-range-poles');
           poles.append(
-            el('span', '', left ? `${min}${unit} — ${left}` : `${min}${unit}`),
-            el('span', '', right ? `${right} — ${max}${unit}` : `${max}${unit}`),
+            el('span', '', left ? `${min}${unit} · ${left}` : `${min}${unit}`),
+            el('span', '', right ? `${right} · ${max}${unit}` : `${max}${unit}`),
           );
           field.content.appendChild(poles);
         }
@@ -2602,7 +3194,7 @@
             };
             img.src = displayUrl;
           };
-          if (expectedSrc.startsWith('t3ui-asset://')) {
+          if (expectedSrc.startsWith('iui-asset://')) {
             void resolveAssetDisplayUrl(expectedSrc).then(applyDisplayUrl);
           } else {
             applyDisplayUrl(expectedSrc);
@@ -2953,155 +3545,45 @@
   );
 
   /* ================================================================
-   * CORE FOOTER: <ui-submit>
+   * OPTIONAL STOCK SUBMIT: <ui-submit>
    * ================================================================ */
   registerComponent(
     'ui-submit',
     {
       noShell: true,
-      attrs: ['label'],
+      attrs: ['label', 'no-message', 'placeholder'],
       mount(host) {
         const defaultLabel = host.getAttribute('label') || 'Send to agent';
+        const hideMessage = host.hasAttribute('no-message');
+        const placeholder = host.getAttribute('placeholder') || 'Anything else? (optional)';
 
         const wrap = el('div', 'ui-submit-wrap');
 
-        const msgBox = el('textarea', 'ui-textarea');
-        msgBox.rows = 2;
-        msgBox.placeholder = 'Anything else? (optional)';
-        msgBox.value = message;
-        msgBox.addEventListener('input', () => {
-          dirtyMessage = true;
-          message = msgBox.value;
-          emitChange(null);
-          scheduleDraft();
-        });
+        let msgBox = null;
+        if (!hideMessage) {
+          msgBox = el('textarea', 'ui-textarea');
+          msgBox.rows = 2;
+          msgBox.placeholder = placeholder;
+          msgBox.value = message;
+          msgBox.addEventListener('input', () => {
+            dirtyMessage = true;
+            message = msgBox.value;
+            emitChange(null);
+            scheduleDraft();
+          });
+          wrap.appendChild(msgBox);
+        }
 
-        const banner = el('div', 'ui-status-banner');
-        banner.hidden = true;
-
-        const bar = el('div', 'ui-footer-bar');
-        const statusArea = el('div', 'ui-footer-status');
-        const dot = el('span', 'ui-dot');
-        const statusText = el('span', '', 'Ready');
-        statusArea.append(dot, statusText);
-
-        const actions = el('div', 'ui-footer-actions');
-        const retryBtn = el('button', 'ui-btn ui-btn-sm ui-btn-ghost', 'Retry');
-        retryBtn.type = 'button';
-        retryBtn.hidden = true;
-        retryBtn.addEventListener('click', () => probeAndHydrate());
+        const bar = el('div', 'ui-submit-bar');
+        const draftNote = el('span', 'ui-draft-note', '');
 
         const primaryBtn = el('button', 'ui-btn ui-btn-primary', defaultLabel);
         primaryBtn.type = 'button';
 
-        actions.append(retryBtn, primaryBtn);
-        bar.append(statusArea, actions);
-
-        const copyFallback = el('div', 'ui-copy-fallback');
-        copyFallback.hidden = true;
-        const copyHint = el(
-          'div',
-          'ui-muted',
-          'Press ⌘C / Ctrl+C to copy, then paste into the chat:',
-        );
-        const copyTa = el('textarea', 'ui-textarea');
-        copyTa.readOnly = true;
-        copyFallback.append(copyHint, copyTa);
-
-        wrap.append(msgBox, banner, bar, copyFallback);
+        bar.append(draftNote, primaryBtn);
+        wrap.appendChild(bar);
         host.textContent = '';
         host.appendChild(wrap);
-
-        async function doCopyAnswers() {
-          const { text } = buildCopyText();
-          let copied = false;
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            try {
-              await navigator.clipboard.writeText(text);
-              copied = true;
-            } catch {}
-          }
-          if (!copied) {
-            try {
-              copyTa.value = text;
-              copyFallback.hidden = false;
-              copyTa.focus();
-              copyTa.select();
-              copied = document.execCommand('copy');
-            } catch {}
-          }
-          if (copied) {
-            copyFallback.hidden = true;
-            primaryBtn.textContent = 'Copied!';
-            setTimeout(() => render(), 1800);
-          } else {
-            copyTa.value = text;
-            copyFallback.hidden = false;
-            copyTa.focus();
-            copyTa.select();
-          }
-        }
-        copyFallbackHandler = doCopyAnswers;
-
-        function hasNativeT3Submit() {
-          return Boolean(window.t3 && typeof window.t3.submit === 'function');
-        }
-
-        function canSubmitViaNativeT3() {
-          if (!hasNativeT3Submit()) return false;
-          for (const rec of fields.values()) {
-            if (typeof rec.hasBinaryData === 'function' && rec.hasBinaryData()) return false;
-          }
-          const { text, hadImages } = buildCopyText();
-          return !hadImages && text.length <= 15000;
-        }
-
-        async function performNativeT3Submit() {
-          if (isLocked() || status.submitting) return;
-          const { unanswered, invalid, firstBadEl } = validateAllFields();
-          const hasProblems = unanswered.length > 0 || Object.keys(invalid).length > 0;
-          if (hasProblems && !status.forceSubmitPending) {
-            status.forceSubmitPending = true;
-            emitStatus();
-            if (firstBadEl && typeof firstBadEl.scrollIntoView === 'function') {
-              firstBadEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-            return;
-          }
-          const snap = buildAnswersSnapshot();
-          const payload = {
-            v: 1,
-            session: cfg.session,
-            round: cfg.round,
-            answers: stripBinariesForDraft(snap.answers),
-            notes: snap.notes,
-            message: snap.message,
-            untouched: snap.untouched,
-            unanswered,
-            invalid,
-          };
-          status.submitting = true;
-          status.error = '';
-          emitStatus();
-          try {
-            const summary = cfg.title ? `Submitted: ${cfg.title}` : `Submitted round ${cfg.round}`;
-            await window.t3.submit(payload, { label: summary.slice(0, 240) });
-            status.roundStatus = 'submitted';
-            // biome-ignore lint/plugin/no-date: browser-only ISO timestamp inside inlined iframe script
-            status.submittedAt = new Date().toISOString();
-            status.notified = true;
-            status.transportKind = 'native';
-            status.draftState = '';
-            status.forceSubmitPending = false;
-            status.submitting = false;
-            applyLockState();
-            emitStatus();
-          } catch (err) {
-            status.submitting = false;
-            status.error = err?.message || 'Could not submit natively; use Copy answers instead.';
-            emitStatus();
-          }
-        }
 
         primaryBtn.addEventListener('click', () => {
           void (async () => {
@@ -3110,13 +3592,11 @@
               await probeAndHydrate();
               if (isLocked() || status.submitting) return;
             }
-            if (status.conn === 'connected') {
-              await performSubmit();
-            } else if (canSubmitViaNativeT3()) {
-              await performNativeT3Submit();
-            } else {
-              await doCopyAnswers();
+            if (status.conn !== 'connected' && !canSubmitViaNativeT3()) {
+              await doCopyAnswers(primaryBtn);
+              return;
             }
+            await submitFlow(undefined, { force: status.forceSubmitPending });
           })();
         });
 
@@ -3134,84 +3614,43 @@
         }
 
         function render() {
-          if (msgBox.value !== message) msgBox.value = message;
-          msgBox.disabled = isLocked();
+          if (msgBox) {
+            if (msgBox.value !== message) msgBox.value = message;
+            msgBox.disabled = isLocked();
+          }
 
           if (status.roundStatus === 'superseded') {
-            banner.hidden = false;
-            banner.className = 'ui-status-banner is-warn';
-            banner.textContent = `Replaced by round ${status.latestRound}.`;
-            bar.hidden = true;
-            copyFallback.hidden = true;
+            draftNote.textContent = '';
+            primaryBtn.textContent = 'Replaced';
+            primaryBtn.disabled = true;
             return;
           }
 
           if (status.roundStatus === 'submitted') {
-            banner.hidden = false;
-            if (status.notified) {
-              const t = formatTime(status.submittedAt);
-              banner.className = 'ui-status-banner is-ok';
-              banner.textContent = t ? `Sent ${t}` : 'Sent';
-            } else {
-              banner.className = 'ui-status-banner is-warn';
-              banner.textContent = "Saved, but your agent wasn't notified. Say 'done' in the chat.";
-            }
-            bar.hidden = true;
-            copyFallback.hidden = true;
+            draftNote.textContent = '';
+            primaryBtn.textContent = 'Sent';
+            primaryBtn.disabled = true;
             return;
           }
 
-          if (status.error) {
-            banner.hidden = false;
-            banner.className = 'ui-status-banner is-err';
-            banner.textContent = status.error;
-          } else {
-            banner.hidden = true;
-          }
-          bar.hidden = false;
+          draftNote.textContent = status.draftState || '';
 
-          if (status.conn === 'connecting') {
-            dot.className = 'ui-dot';
-            statusText.textContent = 'Ready';
+          if (status.submitting) {
+            primaryBtn.textContent = 'Sending…';
+            primaryBtn.disabled = true;
+            return;
+          }
+
+          if (
+            status.conn === 'connected' ||
+            status.conn === 'connecting' ||
+            canSubmitViaNativeT3()
+          ) {
             primaryBtn.textContent = resolveSubmitLabel();
             primaryBtn.disabled = false;
-            retryBtn.hidden = true;
-          } else if (status.conn === 'connected') {
-            dot.className = 'ui-dot is-ok';
-            statusText.textContent = status.draftState || 'Connected';
-            primaryBtn.textContent = status.submitting ? 'Sending…' : resolveSubmitLabel();
-            primaryBtn.disabled = status.submitting;
-            retryBtn.hidden = true;
-          } else if (status.conn === 'host-offline') {
-            dot.className = 'ui-dot is-warn';
-            statusText.textContent = canSubmitViaNativeT3()
-              ? 'Host machine is offline. Send directly to thread, or retry when back.'
-              : "Host machine is offline. Retry when it's back, or copy answers to paste into chat.";
-            primaryBtn.textContent = canSubmitViaNativeT3() ? resolveSubmitLabel() : 'Copy answers';
-            primaryBtn.disabled = status.submitting;
-            retryBtn.hidden = false;
-          } else if (status.conn === 'wrong-machine') {
-            dot.className = 'ui-dot is-warn';
-            statusText.textContent = canSubmitViaNativeT3()
-              ? 'This round belongs to another machine. Send directly to thread or copy answers.'
-              : 'This round belongs to another machine. Copy your answers and paste into chat.';
-            primaryBtn.textContent = canSubmitViaNativeT3() ? resolveSubmitLabel() : 'Copy answers';
-            primaryBtn.disabled = status.submitting;
-            retryBtn.hidden = true;
-          } else if (status.conn === 'never-connected') {
-            dot.className = 'ui-dot is-warn';
-            statusText.textContent = canSubmitViaNativeT3()
-              ? 'Remote server unavailable. Send directly to thread.'
-              : "Can't reach your agent from this device. Copy answers and paste into chat.";
-            primaryBtn.textContent = canSubmitViaNativeT3() ? resolveSubmitLabel() : 'Copy answers';
-            primaryBtn.disabled = status.submitting;
-            retryBtn.hidden = false;
-          } else if (status.conn === 'disconnected') {
-            dot.className = 'ui-dot is-err';
-            statusText.textContent = 'Connection lost. Copy answers or reconnect.';
-            primaryBtn.textContent = canSubmitViaNativeT3() ? resolveSubmitLabel() : 'Copy answers';
-            primaryBtn.disabled = status.submitting;
-            retryBtn.hidden = false;
+          } else {
+            primaryBtn.textContent = 'Copy answers';
+            primaryBtn.disabled = false;
           }
         }
 
@@ -3229,8 +3668,12 @@
       .getPropertyValue('--background')
       .trim();
     if (!bgVar) {
-      document.documentElement.dataset.t3uiStandalone = '1';
+      document.documentElement.dataset.iuiStandalone = '1';
     }
+
+    const root = document.getElementById('iui-root');
+    if (root) root.dataset.iuiStatus = status.roundStatus;
+    ensureSystemBar();
 
     // Detect unknown core tags AND undefined custom elements with `name` (e.g. forgotten --use)
     for (const node of document.querySelectorAll('*')) {
@@ -3248,7 +3691,7 @@
         node.hasAttribute('name') &&
         !customElements.get(tag)
       ) {
-        reportDevError(`Undefined custom element <${tag}> — did you forget --use?`);
+        reportDevError(`Undefined custom element <${tag}>: did you forget --use?`);
       }
     }
     renderDevErrors();

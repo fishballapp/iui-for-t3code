@@ -53,20 +53,54 @@ export const CORE_TAG_SPECS: Readonly<Record<string, CoreTagSpec>> = {
   },
   'ui-submit': {
     needsName: false,
-    attrs: new Set(['label']),
+    attrs: new Set(['label', 'no-message', 'placeholder']),
   },
+};
+
+const stripJsComments = (source: string): string =>
+  source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu,
+    match => (match.startsWith('/') ? ' ' : match),
+  );
+
+export const hasProgrammaticSubmitCall = (js: string): boolean => {
+  const code = stripJsComments(js);
+  return (
+    /\bIUI\s*(?:\?\.\s*|\.\s*)submit\b/u.test(code) ||
+    /\bIUI\s*(?:\?\.\s*)?\[\s*['"`]submit['"`]\s*\]/u.test(code) ||
+    /\{[^}]*\bsubmit\b[^}]*\}\s*=\s*(?:window\s*\.\s*)?IUI\b/u.test(code) ||
+    /['"`]ui-submit['"`]/iu.test(code)
+  );
 };
 
 export const validateBodyHtml = (
   bodyHtml: string,
-): { readonly errors: readonly string[]; readonly hasSubmit: boolean } => {
+): {
+  readonly errors: readonly string[];
+  readonly hasSubmit: boolean;
+  readonly hasProgrammaticSubmit: boolean;
+} => {
   const errors: string[] = [];
   const seenNames = new Map<string, string>();
   let hasSubmit = false;
+  let hasProgrammaticSubmit = false;
 
-  const cleaned = bodyHtml
-    .replace(/<!--[\s\S]*?-->/gu, '')
-    .replace(/<(script|style|template|pre|code)\b[\s\S]*?<\/\1>/giu, '');
+  const withoutComments = bodyHtml.replace(/<!--[\s\S]*?-->/gu, '');
+  for (const scriptMatch of withoutComments.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/giu)) {
+    if (hasProgrammaticSubmitCall(scriptMatch[1] ?? '')) {
+      hasProgrammaticSubmit = true;
+    }
+  }
+  for (const tplMatch of withoutComments.matchAll(/<template\b[^>]*>([\s\S]*?)<\/template>/giu)) {
+    if (/<ui-submit\b/iu.test(tplMatch[1] ?? '')) {
+      hasSubmit = true;
+    }
+  }
+
+  const cleaned = withoutComments.replace(
+    /<(script|style|template|pre|code)\b[\s\S]*?<\/\1>/giu,
+    '',
+  );
 
   const tagRe = new RegExp(TAG_OPEN_RE.source, 'giu');
   for (let match = tagRe.exec(cleaned); match !== null; match = tagRe.exec(cleaned)) {
@@ -78,6 +112,11 @@ export const validateBodyHtml = (
 
     if (tag === 'ui-submit') {
       hasSubmit = true;
+    }
+    for (const attr of attrs) {
+      if (attr.name.startsWith('on') && hasProgrammaticSubmitCall(attr.value)) {
+        hasProgrammaticSubmit = true;
+      }
     }
 
     if (tag.startsWith('ui-')) {
@@ -125,7 +164,7 @@ export const validateBodyHtml = (
     }
   }
 
-  return { errors, hasSubmit };
+  return { errors, hasSubmit, hasProgrammaticSubmit };
 };
 
 export const loadExtensions = (
@@ -171,7 +210,7 @@ export const loadExtensions = (
       if (item.kind === 'css') {
         cssParts.push(`/* ${path.basename(item.file)} */\n${text}`);
       } else {
-        if (/T3UI\.define\(\s*['"`]ui-/iu.test(text)) {
+        if (/\bIUI\.define\(\s*['"`]ui-/iu.test(text)) {
           throw new Error(`Extension ${item.file} cannot define reserved ui-* tag.`);
         }
         jsParts.push(`/* ${path.basename(item.file)} */\n${text}`);
@@ -214,21 +253,17 @@ export const buildPageHtml = ({
   bodyHtml,
   config,
   extensions = { css: '', js: '' },
-  hasSubmit = false,
 }: {
   readonly title: string;
   readonly bodyHtml: string;
   readonly config: PageConfig;
   readonly extensions?: { readonly css: string; readonly js: string };
-  readonly hasSubmit?: boolean;
 }): string => {
   const kitCss = getKitCss();
   const kitJs = getKitJs();
 
   const safeStyle = (css: string) => css.replace(/<\/style/giu, '<\\/style');
   const safeScript = (js: string) => js.replace(/<\/script/giu, '<\\/script');
-
-  const finalBody = hasSubmit ? bodyHtml : `${bodyHtml}\n<ui-submit></ui-submit>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -237,14 +272,14 @@ export const buildPageHtml = ({
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title || 'Interactive UI')}</title>
   <style>${safeStyle(kitCss)}${extensions.css ? `\n\n${safeStyle(extensions.css)}` : ''}</style>
-  <script>window.__T3UI_CONFIG__ = ${escapeScriptJson(config)};</script>
+  <script>window.__IUI_CONFIG__ = ${escapeScriptJson(config)};</script>
   <script>${safeScript(kitJs)}</script>${
     extensions.js ? `\n  <script>${safeScript(extensions.js)}</script>` : ''
   }
 </head>
 <body>
-  <div class="t3ui-root" id="t3ui-root">
-${finalBody}
+  <div class="iui-root" id="iui-root">
+${bodyHtml}
   </div>
 </body>
 </html>

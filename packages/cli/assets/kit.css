@@ -9,7 +9,7 @@
 }
 
 /* Fallback palette ONLY when viewed standalone (e.g. /full) outside T3 Code */
-html[data-t3ui-standalone="1"] {
+html[data-iui-standalone="1"] {
   --background: #ffffff;
   --foreground: #0f172a;
   --muted: #f1f5f9;
@@ -38,7 +38,7 @@ html[data-t3ui-standalone="1"] {
 }
 
 @media (prefers-color-scheme: dark) {
-  html[data-t3ui-standalone="1"] {
+  html[data-iui-standalone="1"] {
     --background: #0b0d12;
     --foreground: #f1f5f9;
     --muted: #181c26;
@@ -63,7 +63,7 @@ html[data-t3ui-standalone="1"] {
   }
 }
 
-html[data-t3ui-standalone="1"] body {
+html[data-iui-standalone="1"] body {
   max-width: 840px;
   margin: 0 auto;
   padding: 24px 20px 48px;
@@ -87,7 +87,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-.t3ui-root {
+.iui-root {
   --ui-gap: 12px;
   --ui-tap: 44px;
   position: relative;
@@ -96,36 +96,42 @@ body {
   gap: 14px;
 }
 
-.t3ui-root h1,
-.t3ui-root h2,
-.t3ui-root h3 {
+.iui-root[data-iui-status="submitted"] [data-iui-lock],
+.iui-root[data-iui-status="superseded"] [data-iui-lock] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.iui-root h1,
+.iui-root h2,
+.iui-root h3 {
   margin: 4px 0 0;
   color: var(--foreground);
   letter-spacing: -0.01em;
 }
-.t3ui-root h1 {
+.iui-root h1 {
   font-size: 18px;
   font-weight: 650;
 }
-.t3ui-root h2 {
+.iui-root h2 {
   font-size: 15px;
   font-weight: 650;
 }
-.t3ui-root h3 {
+.iui-root h3 {
   font-size: 13.5px;
   font-weight: 600;
 }
-.t3ui-root p {
+.iui-root p {
   margin: 0;
   color: var(--muted-foreground);
 }
-.t3ui-root details {
+.iui-root details {
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
   padding: 10px 14px;
   background: var(--card);
 }
-.t3ui-root summary {
+.iui-root summary {
   cursor: pointer;
   font-weight: 500;
   color: var(--foreground);
@@ -843,41 +849,61 @@ ui-submit {
   flex-shrink: 0;
 }
 
-/* Submit footer & connection UX */
-.ui-submit-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ui-footer-bar {
+/* Auto-injected sticky top system bar (hidden while healthy) */
+.iui-system-bar {
+  position: sticky;
+  top: 0;
+  z-index: 80;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  min-height: 58px;
-  padding: 12px 16px;
-  background: var(--card);
-  border: 1px solid var(--border);
+  gap: 8px 12px;
+  padding: 9px 14px;
   border-radius: var(--radius, 8px);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
 }
 
-.ui-footer-status {
-  display: flex;
+.iui-system-bar.is-ok {
+  background: color-mix(in srgb, var(--success, #16a34a) 13%, var(--card));
+  border-color: color-mix(in srgb, var(--success, #16a34a) 38%, var(--border));
+}
+
+.iui-system-bar.is-warn {
+  background: color-mix(in srgb, var(--warning, #d97706) 14%, var(--card));
+  border-color: color-mix(in srgb, var(--warning, #d97706) 40%, var(--border));
+}
+
+.iui-system-bar.is-err {
+  background: color-mix(in srgb, var(--destructive, #dc2626) 14%, var(--card));
+  border-color: color-mix(in srgb, var(--destructive, #dc2626) 40%, var(--border));
+}
+
+.iui-system-msg {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
-  color: var(--muted-foreground);
   min-width: 0;
   flex: 1;
+}
+
+.iui-system-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .ui-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--border);
+  background: var(--muted-foreground);
   flex-shrink: 0;
 }
 
@@ -891,37 +917,7 @@ ui-submit {
   background: var(--destructive, #dc2626);
 }
 
-.ui-footer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.ui-status-banner {
-  padding: 10px 14px;
-  border-radius: var(--radius, 8px);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.ui-status-banner.is-ok {
-  border-color: var(--success, #16a34a);
-}
-.ui-status-banner.is-warn {
-  border-color: var(--warning, #d97706);
-  background: var(--warning-surface, var(--card));
-}
-.ui-status-banner.is-err {
-  border-color: var(--destructive, #dc2626);
-  background: var(--destructive-surface, var(--card));
-}
-
-.ui-copy-fallback {
+.iui-copy-drawer {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
@@ -931,47 +927,31 @@ ui-submit {
   gap: 8px;
 }
 
-.ui-copy-fallback textarea {
+.iui-copy-drawer textarea {
   font-family: var(--font-mono, monospace);
   font-size: 11.5px;
   min-height: 110px;
 }
 
-/* Disconnect blur overlay (only when dropped AFTER connecting) */
-.t3ui-root.is-disconnected > :not(.ui-disconnect-overlay) {
-  filter: blur(3px);
-  pointer-events: none;
-  user-select: none;
-}
-
-.ui-disconnect-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 28px 16px;
-  background: rgba(0, 0, 0, 0.28);
-}
-
-.ui-disconnect-card {
-  width: 100%;
-  max-width: 400px;
-  background: var(--popover, var(--card));
-  border: 1px solid var(--border);
-  border-radius: var(--radius, 8px);
-  padding: 18px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+/* Optional stock <ui-submit> */
+.ui-submit-wrap {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
-.ui-disconnect-title {
-  font-weight: 650;
-  font-size: 14px;
-  color: var(--foreground);
+.ui-submit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ui-draft-note {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  min-width: 0;
 }
 
 /* Runtime validation strip for agent mistakes (visible in html_preview) */
@@ -999,7 +979,7 @@ ui-submit {
   .ui-field {
     padding: 13px;
   }
-  .ui-footer-bar {
-    padding: 12px 13px;
+  .iui-system-bar {
+    padding: 9px 12px;
   }
 }
