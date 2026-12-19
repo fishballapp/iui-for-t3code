@@ -9,15 +9,9 @@ import { RelayRoutes } from './routes';
 
 export { MachineRelay } from './machine-relay';
 
-const checkoutUrl = env.CHECKOUT_URL?.trim() || undefined;
-
 const { handler } = HttpRouter.toWebHandler(
   RelayRoutes.pipe(
-    Layer.provideMerge(
-      Relays.layer(env.MACHINE_RELAY, {
-        ...(checkoutUrl !== undefined && { checkoutUrl }),
-      }),
-    ),
+    Layer.provideMerge(Relays.layer(env.MACHINE_RELAY)),
     Layer.provideMerge(Logger.layer([Logger.consoleJson])),
   ),
   { disableLogger: true },

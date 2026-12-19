@@ -1,10 +1,10 @@
 # iui-for-t3code
 
-**Interactive HTML UI rounds for T3 Code: declarative Web Components, drafts, canvas markup, local daemon, and optional remote relay.**
+**Interactive UI rounds for T3 Code: declarative Web Component forms, saved drafts, screenshot markup, automatic thread wake-up, and phone submissions.**
 
 ```sh
-npm i -g @fsh.ba/iui-for-t3code
-iui-for-t3code render body.html --title "Quick picks"
+npm install -g @fsh.ba/iui-for-t3code
+npx skills add fishballapp/iui-for-t3code
 ```
 
-Docs, self-hosted relay instructions, and agent skill: [github.com/fishballapp/iui-for-t3code](https://github.com/fishballapp/iui-for-t3code).
+Full guide, Hosted Relay setup, and free self-hosting instructions: [github.com/fishballapp/iui-for-t3code](https://github.com/fishballapp/iui-for-t3code).

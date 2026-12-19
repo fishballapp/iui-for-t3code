@@ -43,18 +43,20 @@ const withCorsHeaders = (upstream: Response): Response => {
   return new Response(upstream.body, { status: upstream.status, headers });
 };
 
+const REPO_URL = 'https://github.com/fishballapp/iui-for-t3code';
+
 const RootRoute = HttpRouter.add(
   'GET',
   '/',
-  Effect.gen(function* () {
-    const relays = yield* Relays;
-    return jsonWithCors(200, {
-      ok: true,
-      service: 'iui-for-t3code-relay',
-      docs: 'https://github.com/fishballapp/iui-for-t3code',
-      ...(relays.checkoutUrl !== undefined && { checkoutUrl: relays.checkoutUrl }),
-    });
-  }),
+  Effect.succeed(
+    HttpServerResponse.empty({
+      status: 302,
+      headers: {
+        location: REPO_URL,
+        'cache-control': 'no-store',
+      },
+    }),
+  ),
 );
 
 const HealthRoute = HttpRouter.add(

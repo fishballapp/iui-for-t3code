@@ -3,25 +3,19 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import type { Env } from './env';
 
-export type RelayMeta = {
-  readonly checkoutUrl?: string;
-};
-
-/** Platform edge over `MachineRelay` Durable Objects and public metadata. */
+/** Platform edge over `MachineRelay` Durable Objects. */
 export class Relays extends Context.Service<
   Relays,
   {
-    readonly checkoutUrl: string | undefined;
     readonly connectDaemon: (machineId: string, request: Request) => Effect.Effect<Response>;
     readonly daemonStatus: (machineId: string, request: Request) => Effect.Effect<Response>;
     readonly forwardBrowser: (machineId: string, request: Request) => Effect.Effect<Response>;
   }
 >()('@iui-for-t3code/worker-relay/Relays') {
-  static readonly layer = (namespace: Env['MACHINE_RELAY'], meta: RelayMeta = {}) =>
+  static readonly layer = (namespace: Env['MACHINE_RELAY']) =>
     Layer.succeed(
       Relays,
       Relays.of({
-        checkoutUrl: meta.checkoutUrl,
         connectDaemon: Effect.fn('Relays.connectDaemon')(function* (machineId, request) {
           const headers = new Headers(request.headers);
           const stub = namespace.get(namespace.idFromName(machineId));

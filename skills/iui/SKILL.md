@@ -1,5 +1,5 @@
 ---
-name: iui-for-t3code
+name: iui
 description: >-
   Interactive HTML rounds in T3 Code using native Web Components, a local
   callback daemon, and optional remote relay. Use whenever structured visual,
@@ -7,7 +7,7 @@ description: >-
   from the user is clearer than chat prose.
 ---
 
-# iui-for-t3code
+# iui
 
 Render interactive `html_render` pages in T3 Code that save drafts, work across desktop and phone (when configured with Tailscale or a relay), wake the thread on submit, and return structured JSON.
 

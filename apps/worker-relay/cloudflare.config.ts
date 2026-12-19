@@ -32,7 +32,6 @@ export default defineConfig(({ mode }) => ({
       RELAY_TOKEN: bindings.secret(),
       POLAR_ORGANIZATION_ID: bindings.secret(),
       POLAR_BENEFIT_ID: bindings.secret(),
-      CHECKOUT_URL: bindings.secret(),
     },
   },
 }));

@@ -1,4 +1,4 @@
-# Extending `iui-for-t3code`
+# Extending `iui`
 
 Load local domain components with repeatable `--use <file-or-dir>`:
 

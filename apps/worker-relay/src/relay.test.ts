@@ -401,7 +401,6 @@ describe('RelayRoutes', () => {
     const fakeRelays = Layer.succeed(
       Relays,
       Relays.of({
-        checkoutUrl: 'https://buy.polar.sh/example',
         connectDaemon: () => {
           throw new Error('unexpected connectDaemon');
         },
@@ -416,6 +415,13 @@ describe('RelayRoutes', () => {
       disableLogger: true,
     }).handler;
   };
+
+  it('redirects GET / to the GitHub repository page', async () => {
+    const handler = buildHandler(async () => new Response('{}', { status: 200 }));
+    const res = await handler(new Request('https://iui-for-t3code.fsh.ba/'));
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://github.com/fishballapp/iui-for-t3code');
+  });
 
   it('rejects disallowed subpaths like /shutdown and forwards allowed round routes with CORS', async () => {
     let forwardedCount = 0;

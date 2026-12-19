@@ -1,59 +1,87 @@
+<div align="center">
+
 # iui-for-t3code
 
-Interactive HTML UI rounds for [T3 Code](https://t3.codes) (unofficial community tool).
+**Interactive forms, screenshot markup, and phone submissions for [T3 Code](https://t3.codes).**
 
-Render declarative Web Component forms (`<ui-choice>`, `<ui-triage>`, `<ui-range>`, `<ui-text>`, `<ui-canvas>`, and custom `--use` extensions) inside T3 Code's `html_render` cards — with draft autosave, multi-round carry-forward/locking, canvas screenshot annotation, automatic thread wake-up (`t3 thread send`), and optional remote submission from your phone.
+[![npm](https://img.shields.io/npm/v/@fsh.ba/iui-for-t3code)](https://www.npmjs.com/package/@fsh.ba/iui-for-t3code)
+[![CI](https://github.com/fishballapp/iui-for-t3code/actions/workflows/ci.yml/badge.svg)](https://github.com/fishballapp/iui-for-t3code/actions/workflows/ci.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[Why not `html_render`?](#why-not-just-t3-codes-html_render) · [Install](#install) · [Free & self-hosted](#free--self-hosted-options) · [For agents](readme-for-agents.md)
+
+</div>
+
+Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets your agent render real interactive cards (`<ui-choice>`, `<ui-triage>`, `<ui-range>`, `<ui-text>`, `<ui-canvas>`, and custom `--use` components) inside T3 Code, save drafts, and wake the thread automatically when you hit **Send** from your computer or your phone. *(Unofficial community tool. Requires Node.js 26+.)*
+
+> **🤖 Explore or set up with your own agent:** paste this into your agent chat:
+> ```text
+> Read https://raw.githubusercontent.com/fishballapp/iui-for-t3code/main/readme-for-agents.md and help me understand or set up iui-for-t3code.
+> ```
+
+---
+
+## Why not just T3 Code's `html_render`?
+
+`html_render` is one-way. It shows HTML in a sandboxed iframe, then stops. `iui-for-t3code` runs on top of `html_render` with zero changes to T3 Code:
+
+| | Plain `html_render` | `iui-for-t3code` |
+| --- | :---: | --- |
+| **Send answers & wake thread** | ❌ | ✅ Saves JSON + wakes thread (`t3 thread send`) |
+| **Drafts across reloads** | ❌ | ✅ Autosaved and synced across desktop & phone |
+| **Multi-round reviews** | ❌ | ✅ Carries answers forward, locks older rounds |
+| **Screenshot markup** | ❌ | ✅ `<ui-canvas>` pins, pen, upload saved as PNG |
+| **Reusable UI kit** | ❌ | ✅ Theme-matched `<ui-*>` + local `--use` components |
+| **Submit from your phone** | ❌ | ✅ Live relay or Tailscale back to your machine |
+
+**One limit:** remote submissions are live-only. Your host machine needs to be awake so your agent can wake up and run. If it's asleep, the card shows **Retry** and **Copy answers**.
+
+---
 
 ## Install
 
-Requires Node.js 26+.
+### 1. Install the CLI and `iui` skill
 
 ```sh
 npm install -g @fsh.ba/iui-for-t3code
+npx skills add fishballapp/iui-for-t3code
 ```
 
-The CLI installs with zero runtime dependencies and exposes `iui-for-t3code`.
+Desktop use works right away. Your first render starts a lightweight local daemon on `127.0.0.1:4180` automatically.
 
-Add the agent skill from [`skill/SKILL.md`](skill/SKILL.md) (and [`skill/EXTENDING.md`](skill/EXTENDING.md) for custom components) to your agent skills directory.
+### 2. Enable phone submissions (Hosted Relay)
 
-## How it works
+Submit cards, drafts, and canvas screenshots from your phone anywhere your host machine is awake:
 
-1. Your agent writes a short HTML fragment using core `<ui-*>` components (or custom `--use` components) and runs `iui-for-t3code render body.html --title "..."`.
-2. The CLI compiles a self-contained HTML page (inlining CSS, JS, local images, and HTML mockups) and ensures a lightweight loopback daemon is running on `127.0.0.1:4180`.
-3. Your agent shows the page inline via T3 Code's `html_render` tool.
-4. When you click **Send to agent**, answers (and any `<ui-canvas>` drawings/uploads) save to `~/.iui-for-t3code/sessions/<id>/rounds/<n>/result.json` and the daemon wakes the thread with `t3 thread send`.
+- 💳 **$3/month** or **$24/year** via Polar (covers Cloudflare hosting, cancel anytime)
+- 🔒 **Live-only:** zero answers, drafts, or screenshots are ever stored at rest
+- 🔑 **No account:** checkout gives you a license key to paste once per machine
 
-## Reaching your machine from your phone (4 options)
-
-Every rendered card tries your configured transports automatically in order: **localhost -> direct URL (e.g. Tailscale) -> Relay Worker -> native `t3.submit` (when available) -> Copy answers**.
-
-| Option | Cost | Works on phone? | Setup |
-| --- | --- | --- | --- |
-| **1. Localhost + Copy fallback** *(default)* | Free | Copy & paste into chat | Zero setup |
-| **2. Tailscale Serve / your own URL** | Free | Yes, on your tailnet (host awake) | Point `public-url` at your HTTPS URL |
-| **3. Self-hosted Cloudflare Relay Worker** | Free (Cloudflare Free plan) | Yes, from anywhere (host awake) | 2 Wrangler commands below |
-| **4. Hosted Relay (`iui-for-t3code.fsh.ba`)** | $3/mo or $24/yr | Yes, from anywhere (host awake) | Paste Polar license key |
-
-### Option 1: Localhost only (default)
-
-Nothing to configure. On the same machine as T3 Code, drafts and submissions go straight to `127.0.0.1:4180`. On another device, the button switches to **Copy answers** (paste into chat and the agent runs `iui-for-t3code import`).
-
-### Option 2: Direct URL over Tailscale Serve (free, no relay)
-
-Expose the local daemon on your tailnet with HTTPS:
+**[Get a Hosted Relay license key →](https://buy.polar.sh/polar_cl_AFmlSXPhz4r7db8o6psS0f5roLzNl5fyKXT1w1Ojqzx)**
 
 ```sh
-tailscale serve --bg http://127.0.0.1:4180
-iui-for-t3code config set public-url https://<your-machine>.<your-tailnet>.ts.net
+iui-for-t3code config set relay-token <your-license-key>
+iui-for-t3code relay test
 ```
 
-The daemon allowlists your configured `public-url` hostname while still rejecting arbitrary `Host` headers and requiring each session's 192-bit token.
+*(Uses `https://iui-for-t3code.fsh.ba` by default.)*
 
-### Option 3: Self-host the Cloudflare Relay Worker (free, open source)
+---
 
-The relay is a single **live-only** Cloudflare Worker with one SQLite Durable Object per machine — **no D1 database, no R2 bucket, no KV namespace, and zero user data stored at rest** (answers, drafts, and canvas PNGs stream through memory straight to your live local daemon and are never persisted on Cloudflare).
+## Free & self-hosted options
 
-Deploy it to your own Cloudflare account (works on the Free plan):
+Prefer not to pay? Every free path uses the same CLI and open-source relay code.
+
+| Option | Cost | Phone submit | Setup |
+| --- | --- | --- | --- |
+| ☁️ **Hosted Relay** *(default)* | $3/mo or $24/yr | Anywhere | Paste Polar license key |
+| 🛠️ **Self-hosted Cloudflare Worker** | Free (CF Free plan) | Anywhere | 2 Wrangler commands |
+| 🔗 **Tailscale Serve** | Free | On your tailnet | Set `public-url` |
+| 💻 **Localhost only** | Free | Copy & paste | Zero setup |
+
+### 🛠️ Self-host on Cloudflare (free, open source)
+
+Single Worker + one SQLite Durable Object per machine. No D1, R2, or KV, and zero payload storage at rest.
 
 ```sh
 git clone https://github.com/fishballapp/iui-for-t3code.git
@@ -63,7 +91,7 @@ npx wrangler deploy -c apps/worker-relay/wrangler.selfhost.jsonc
 npx wrangler secret put RELAY_TOKEN -c apps/worker-relay/wrangler.selfhost.jsonc
 ```
 
-Then configure the CLI on each machine running T3 Code:
+Then connect each machine:
 
 ```sh
 iui-for-t3code config set relay-url https://iui-for-t3code-relay.<your-subdomain>.workers.dev
@@ -71,41 +99,21 @@ iui-for-t3code config set relay-token <your-relay-token>
 iui-for-t3code relay test
 ```
 
-### Option 4: Hosted Relay (`iui-for-t3code.fsh.ba`)
-
-If you'd rather not deploy a Cloudflare Worker yourself, we run a hosted instance at `https://iui-for-t3code.fsh.ba` for **$3/month** or **$24/year** (priced modestly to cover Workers & Durable Objects hosting costs). Like self-hosting, it is **live-only** and stores zero answers, drafts, or screenshots at rest.
-
-**[Get a Hosted Relay license key ->](https://buy.polar.sh/polar_cl_AFmlSXPhz4r7db8o6psS0f5roLzNl5fyKXT1w1Ojqzx)**
-
-After checkout, Polar issues a license key — configure it once per machine:
+### 🔗 Tailscale Serve (free, no relay)
 
 ```sh
-iui-for-t3code config set relay-token <your-polar-license-key>
-iui-for-t3code relay test
+tailscale serve --bg http://127.0.0.1:4180
+iui-for-t3code config set public-url https://<your-machine>.<your-tailnet>.ts.net
 ```
 
-(`relay-url` defaults to `https://iui-for-t3code.fsh.ba` whenever `relay-token` is set.)
+### 💻 Localhost only (free, zero setup)
 
-## CLI reference
+Skip step 2. Desktop talks directly to `127.0.0.1:4180`; phones switch to **Copy answers** so you can paste into chat.
 
-```sh
-iui-for-t3code render <body.html | -> --title "…" [--session id] [--use path]... [--thread id]
-iui-for-t3code read [session] [--round n] [--draft]
-iui-for-t3code import [session] [--round n] [--force]
-iui-for-t3code config get | set <public-url|relay-url|relay-token> <value|-> | unset <key> | path
-iui-for-t3code relay status | test
-iui-for-t3code doctor
-iui-for-t3code stop
-```
+---
 
-Environment overrides: `IUI_FOR_T3CODE_HOME`, `IUI_FOR_T3CODE_PORT`, `IUI_FOR_T3CODE_PUBLIC_URL`, `IUI_FOR_T3CODE_RELAY_URL`, `IUI_FOR_T3CODE_RELAY_TOKEN`, `IUI_FOR_T3CODE_IDLE_MS`.
+## Details & license
 
-## Privacy & security
+CLI reference, transport fallback order, security architecture, and custom `--use` components live in [`readme-for-agents.md`](readme-for-agents.md) and [`skills/iui/`](skills/iui/).
 
-- Session tokens are sent in `POST` JSON bodies (never query strings), and Cloudflare Worker invocation logs are disabled (`invocation_logs: false`).
-- The relay Worker is strictly allowlisted to `/health` and `/sessions/:id/rounds/:n/(state|draft|submit|assets/:file)` — local-only endpoints (`/shutdown`, `/full/*`) are blocked at the edge.
-- Every machine connects with a random 128-bit `machineId` and tenant-isolated key hash so another key cannot hijack an active machine tunnel.
-
-## License
-
-MIT
+MIT License.
