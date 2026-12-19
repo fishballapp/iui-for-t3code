@@ -14,6 +14,17 @@
 
 Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets your agent render real interactive cards (`<ui-choice>`, `<ui-triage>`, `<ui-range>`, `<ui-text>`, `<ui-canvas>`, and custom `--use` components) inside T3 Code, save drafts, and wake the thread automatically when you hit **Send** from your computer or your phone. *(Unofficial community tool. Requires Node.js 26+.)*
 
+<table>
+  <tr>
+    <th>Desktop (T3 Code)</th>
+    <th>Phone (synced live via relay)</th>
+  </tr>
+  <tr>
+    <td><img src="assets/demo-desktop.png" alt="Interactive UI round on desktop showing choice, triage, range slider, and annotated canvas mockup" width="520" /></td>
+    <td><img src="assets/demo-phone.png" alt="Same interactive UI round synced live on a phone over the relay" width="255" /></td>
+  </tr>
+</table>
+
 > **🤖 Explore or set up with your own agent:** paste this into your agent chat:
 > ```text
 > Read https://raw.githubusercontent.com/fishballapp/iui-for-t3code/main/readme-for-agents.md and help me understand or set up iui-for-t3code.
