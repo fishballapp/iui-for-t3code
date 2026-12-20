@@ -16,8 +16,11 @@ export const PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_IDLE_MS = 24 * 60 * 60 * 1000;
 export const MAX_STDOUT_BYTES = 64 * 1024;
 
-export const getHomeDir = (): string =>
-  process.env.IUI_FOR_T3CODE_HOME || path.join(os.homedir(), '.iui-for-t3code');
+export const getHomeDir = (): string => {
+  const configured = process.env.IUI_FOR_T3CODE_HOME;
+  if (!configured) return path.join(os.homedir(), '.iui-for-t3code');
+  return path.isAbsolute(configured) ? configured : path.resolve(configured);
+};
 
 export const getPort = (): number => {
   const raw = process.env.IUI_FOR_T3CODE_PORT;

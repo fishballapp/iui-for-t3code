@@ -4,6 +4,8 @@ import path from 'node:path';
 import { ASSET_FILE_PATTERN } from '@iui-for-t3code/protocol/relay';
 import { extractDataImages, mimeFromPath } from './assets';
 import {
+  ensurePrivateDir,
+  getHomeDir,
   getRoundDir,
   getSessionDir,
   isValidRound,
@@ -49,6 +51,7 @@ export type RoundResult = {
   readonly invalid: Record<string, string>;
   readonly submittedAt: string;
   notified: boolean;
+  notifyError?: string;
   readonly imported?: boolean;
 };
 
@@ -156,6 +159,8 @@ const findLatestPriorRoundData = (sessionId: string, round: number) => {
   return { prevAnswers: null, prevNotes: null, prevInternal: null };
 };
 
+const MAX_WAKE_OUTPUT_CHARS = 1000;
+
 const runT3ThreadSend = (
   meta: SessionMeta,
   sessionId: string,
@@ -180,10 +185,15 @@ const runT3ThreadSend = (
 
   return new Promise(resolve => {
     let isDone = false;
+    let stdout = '';
     let stderr = '';
     let child: ReturnType<typeof spawn>;
     try {
+      // Resolve a fresh cwd path so wake never inherits an unlinked daemon cwd.
+      const wakeCwd = getHomeDir();
+      ensurePrivateDir(wakeCwd);
       child = spawn(cliPath, ['thread', 'send', threadId, msg], {
+        cwd: wakeCwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -203,8 +213,15 @@ const runT3ThreadSend = (
       resolve({ ok: false, error: 't3 thread send timed out' });
     }, 12_000);
 
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < MAX_WAKE_OUTPUT_CHARS) {
+        stdout += chunk.toString('utf8').slice(0, MAX_WAKE_OUTPUT_CHARS - stdout.length);
+      }
+    });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8').slice(0, 500);
+      if (stderr.length < MAX_WAKE_OUTPUT_CHARS) {
+        stderr += chunk.toString('utf8').slice(0, MAX_WAKE_OUTPUT_CHARS - stderr.length);
+      }
     });
     child.on('error', err => {
       if (isDone) return;
@@ -218,9 +235,10 @@ const runT3ThreadSend = (
       clearTimeout(timer);
       if (code === 0) {
         resolve({ ok: true });
-      } else {
-        resolve({ ok: false, error: stderr.trim() || `t3 exited with code ${code}` });
+        return;
       }
+      const output = stderr.trim() || stdout.trim();
+      resolve({ ok: false, error: output || `t3 exited with code ${code}` });
     });
   });
 };
@@ -541,14 +559,21 @@ export const createRoundHandler = (deps: RoundHandlerDeps) => {
               const wake = await runT3ThreadSend(freshMeta, sessionId, round, deps.cliInvocation);
               if (wake.ok) {
                 existingResult.notified = true;
-                writeJsonAtomic(resultPath, existingResult);
+                delete existingResult.notifyError;
+              } else {
+                existingResult.notifyError = wake.error;
               }
+              writeJsonAtomic(resultPath, existingResult);
             }
             return jsonRes(200, {
               ok: true,
               alreadySubmitted: true,
               submittedAt: existingResult.submittedAt,
               notified: Boolean(existingResult.notified),
+              ...(!existingResult.notified &&
+                existingResult.notifyError !== undefined && {
+                  notifyError: existingResult.notifyError,
+                }),
             });
           }
 
@@ -613,8 +638,11 @@ export const createRoundHandler = (deps: RoundHandlerDeps) => {
           const wake = await runT3ThreadSend(latestMeta, sessionId, round, deps.cliInvocation);
           if (wake.ok) {
             result.notified = true;
-            writeJsonAtomic(resultPath, result);
+            delete result.notifyError;
+          } else {
+            result.notifyError = wake.error;
           }
+          writeJsonAtomic(resultPath, result);
 
           return jsonRes(200, {
             ok: true,

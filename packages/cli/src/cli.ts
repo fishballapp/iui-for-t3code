@@ -172,7 +172,10 @@ const stopDaemon = async (port: number): Promise<boolean> => {
 const resolveDaemonBinInvocation = (): string => {
   if (process.env.IUI_FOR_T3CODE_BIN) return process.env.IUI_FOR_T3CODE_BIN;
   const entry = process.argv[1];
-  if (entry && entry.endsWith('.ts')) return `${process.execPath} ${entry}`;
+  if (entry && entry.endsWith('.ts')) {
+    const resolvedEntry = path.isAbsolute(entry) ? entry : path.resolve(entry);
+    return `${process.execPath} ${resolvedEntry}`;
+  }
   return CLI_NAME;
 };
 
@@ -217,13 +220,20 @@ const ensureDaemon = async () => {
 
   const entryScript = process.argv[1];
   if (!entryScript) fail('Unable to determine CLI entrypoint path for spawning daemon.');
-  const child = spawn(process.execPath, [...process.execArgv, entryScript, '_daemon'], {
+  const resolvedEntryScript = path.isAbsolute(entryScript)
+    ? entryScript
+    : path.resolve(entryScript);
+  // Pin the detached daemon to homeDir so deleting an ephemeral worktree never invalidates its cwd.
+  const homeDir = getHomeDir();
+  ensurePrivateDir(homeDir);
+  const child = spawn(process.execPath, [...process.execArgv, resolvedEntryScript, '_daemon'], {
+    cwd: homeDir,
     detached: true,
     stdio: 'ignore',
     env: {
       ...process.env,
       IUI_FOR_T3CODE_PORT: String(port),
-      IUI_FOR_T3CODE_HOME: getHomeDir(),
+      IUI_FOR_T3CODE_HOME: homeDir,
       IUI_FOR_T3CODE_BIN: resolveDaemonBinInvocation(),
     },
   });

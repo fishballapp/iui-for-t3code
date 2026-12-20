@@ -59,6 +59,14 @@ const readRequestBody = (req: http.IncomingMessage): Promise<Uint8Array> =>
   });
 
 export const startDaemon = (): void => {
+  const homeDir = getHomeDir();
+  ensurePrivateDir(homeDir);
+  try {
+    process.chdir(homeDir);
+  } catch {
+    // Keep running if chdir fails; child spawns still set cwd explicitly.
+  }
+
   const port = getPort();
   const machineId = getOrCreateMachineId();
   const versionHash = computeVersionHash();
@@ -236,7 +244,6 @@ export const startDaemon = (): void => {
   process.on('SIGTERM', () => shutdown(0));
   process.on('SIGINT', () => shutdown(0));
 
-  ensurePrivateDir(getHomeDir());
   pruneOldSessions();
 
   server = http.createServer((req, res) => {

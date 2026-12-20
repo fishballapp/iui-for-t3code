@@ -292,6 +292,195 @@ describe('CLI render, config, daemon, and submit lifecycle', () => {
     expect(wakeLog).toContain(`thread send thread-unit-1 [iui-for-t3code ${info.session} round 1]`);
   });
 
+  it('wakes t3 cleanly even after the directory that started the daemon is deleted', async () => {
+    const home = makeTempDir();
+    const ephemeralWorktree = makeTempDir();
+    const port = 43000 + Math.floor(Math.random() * 10000);
+    const mockT3CwdLog = path.join(home, 'mock-t3-cwd.log');
+    const mockT3Bin = path.join(home, 'mock-t3');
+    fs.writeFileSync(
+      mockT3Bin,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e 'require("node:fs").writeFileSync(process.argv[1], process.cwd())' ${JSON.stringify(mockT3CwdLog)}\n`,
+      { mode: 0o755 },
+    );
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      IUI_FOR_T3CODE_HOME: home,
+      IUI_FOR_T3CODE_PORT: String(port),
+      T3CODE_CLI_PATH: mockT3Bin,
+      T3CODE_THREAD_ID: 'thread-deleted-cwd',
+    };
+
+    const runCli = (args: string[], opts: { input?: string; cwd?: string } = {}) =>
+      spawnSync(process.execPath, [builtBinPath, ...args], {
+        env,
+        cwd: opts.cwd,
+        input: opts.input,
+        encoding: 'utf8',
+      });
+
+    cleanups.push(() => {
+      runCli(['stop']);
+    });
+
+    const renderRes = runCli(['render', '-', '--title', 'Deleted Worktree Round'], {
+      cwd: ephemeralWorktree,
+      input: '<ui-text name="note"></ui-text><ui-submit></ui-submit>',
+    });
+    expect(renderRes.status).toBe(0);
+    const info = JSON.parse(renderRes.stdout) as { session: string; path: string };
+
+    // Remove the worktree that originally spawned the daemon before the user submits.
+    fs.rmSync(ephemeralWorktree, { recursive: true, force: true });
+
+    const pageHtml = fs.readFileSync(info.path, 'utf8');
+    const configMatch = /window\.__IUI_CONFIG__ = (\{.*?\});/u.exec(pageHtml);
+    if (!configMatch?.[1]) throw new Error('Missing embedded config');
+    const pageConfig = JSON.parse(configMatch[1]) as { token: string };
+
+    const submitRes = await fetch(
+      `http://127.0.0.1:${port}/sessions/${info.session}/rounds/1/submit`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          token: pageConfig.token,
+          answers: { note: 'still wakes' },
+          notes: {},
+          message: '',
+          untouched: [],
+          unanswered: [],
+          invalid: {},
+        }),
+      },
+    );
+    expect(submitRes.status).toBe(200);
+    const submitJson = (await submitRes.json()) as {
+      ok: boolean;
+      notified: boolean;
+      notifyError?: string;
+    };
+    expect(submitJson.ok).toBe(true);
+    expect(submitJson.notifyError).toBeUndefined();
+    expect(submitJson.notified).toBe(true);
+
+    const wakeCwd = fs.readFileSync(mockT3CwdLog, 'utf8').trim();
+    expect(fs.realpathSync(wakeCwd)).toBe(fs.realpathSync(home));
+  });
+
+  it('persists notifyError in result.json on wake failure and clears it once a retry succeeds', async () => {
+    const home = makeTempDir();
+    const prevHome = process.env.IUI_FOR_T3CODE_HOME;
+    process.env.IUI_FOR_T3CODE_HOME = home;
+    cleanups.push(() => {
+      if (prevHome === undefined) {
+        delete process.env.IUI_FOR_T3CODE_HOME;
+      } else {
+        process.env.IUI_FOR_T3CODE_HOME = prevHome;
+      }
+    });
+
+    const failOnceMarker = path.join(home, 'fail-once');
+    fs.writeFileSync(failOnceMarker, '1');
+    const mockT3Bin = path.join(home, 'flaky-t3');
+    fs.writeFileSync(
+      mockT3Bin,
+      `#!/bin/sh\nif [ -f ${JSON.stringify(failOnceMarker)} ]; then\n  rm -f ${JSON.stringify(failOnceMarker)}\n  echo "t3 server temporarily unavailable" >&2\n  exit 1\nfi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+
+    const sessionId = 'bead1234';
+    const token = 'session-secret-token-retry';
+    const sessionDir = path.join(home, 'sessions', sessionId);
+    const roundDir = path.join(sessionDir, 'rounds', '1');
+    fs.mkdirSync(roundDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, 'meta.json'),
+      JSON.stringify({
+        session: sessionId,
+        title: 'Flaky Wake Test',
+        threadId: 'thread-flaky-1',
+        t3CliPath: mockT3Bin,
+        t3Env: {},
+        token,
+        latestRound: 1,
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T00:00:00Z',
+      }),
+    );
+
+    const handler = createRoundHandler({
+      port: 4180,
+      machineId: '0123456789abcdef0123456789abcdef',
+      versionHash: 'v1',
+      configHash: 'c1',
+      cliInvocation: 'iui-for-t3code',
+      getRelayState: () => ({ enabled: false, connected: false, url: null, lastError: null }),
+      getExtraConnectOrigins: () => [],
+    });
+
+    const submitPayload = new TextEncoder().encode(
+      JSON.stringify({
+        token,
+        answers: { ok: true },
+        notes: {},
+        message: '',
+        untouched: [],
+        unanswered: [],
+        invalid: {},
+      }),
+    );
+
+    const firstSubmit = await handler.handle({
+      method: 'POST',
+      path: `/sessions/${sessionId}/rounds/1/submit`,
+      query: '',
+      body: submitPayload,
+      isLocal: true,
+    });
+    expect(firstSubmit.status).toBe(200);
+    const firstJson = JSON.parse(new TextDecoder().decode(firstSubmit.body)) as {
+      ok: boolean;
+      notified: boolean;
+      notifyError?: string;
+    };
+    expect(firstJson.ok).toBe(true);
+    expect(firstJson.notified).toBe(false);
+    expect(firstJson.notifyError).toContain('t3 server temporarily unavailable');
+
+    const failedResultOnDisk = JSON.parse(
+      fs.readFileSync(path.join(roundDir, 'result.json'), 'utf8'),
+    ) as { notified: boolean; notifyError?: string };
+    expect(failedResultOnDisk.notified).toBe(false);
+    expect(failedResultOnDisk.notifyError).toContain('t3 server temporarily unavailable');
+
+    const retrySubmit = await handler.handle({
+      method: 'POST',
+      path: `/sessions/${sessionId}/rounds/1/submit`,
+      query: '',
+      body: submitPayload,
+      isLocal: true,
+    });
+    expect(retrySubmit.status).toBe(200);
+    const retryJson = JSON.parse(new TextDecoder().decode(retrySubmit.body)) as {
+      ok: boolean;
+      alreadySubmitted: boolean;
+      notified: boolean;
+      notifyError?: string;
+    };
+    expect(retryJson.ok).toBe(true);
+    expect(retryJson.alreadySubmitted).toBe(true);
+    expect(retryJson.notified).toBe(true);
+    expect(retryJson.notifyError).toBeUndefined();
+
+    const retriedResultOnDisk = JSON.parse(
+      fs.readFileSync(path.join(roundDir, 'result.json'), 'utf8'),
+    ) as { notified: boolean; notifyError?: string };
+    expect(retriedResultOnDisk.notified).toBe(true);
+    expect(retriedResultOnDisk.notifyError).toBeUndefined();
+  });
+
   it('round-handler blocks /full over non-local tunnel and serves portable asset refs over POST', async () => {
     const home = makeTempDir();
     const prevHome = process.env.IUI_FOR_T3CODE_HOME;
