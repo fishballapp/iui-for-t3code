@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { inlineBodyAssets } from './assets';
+import { type CallbackMeta, countOpenCallbacks } from './callback-handler';
 import {
   CONFIG_KEY_TO_FIELD,
   type ConfigKey,
@@ -23,11 +24,15 @@ import {
   validateBodyHtml,
 } from './markup';
 import {
+  CALLBACK_TTL_MS,
   computeVersionHash,
   ensurePrivateDir,
   formatCappedJson,
+  generateCallbackId,
   generateSessionId,
   generateToken,
+  getCallbackDir,
+  getCallbacksDir,
   getConfigPath,
   getDaemonMetaPath,
   getHomeDir,
@@ -36,8 +41,11 @@ import {
   getRoundDir,
   getSessionDir,
   getSessionsDir,
+  isValidCallbackId,
   isValidRound,
   isValidSessionId,
+  MAX_OPEN_CALLBACKS,
+  pruneOldCallbacks,
   pruneOldSessions,
   readJsonSafe,
   rotateMachineId,
@@ -367,17 +375,12 @@ const cmdRender = async (args: readonly string[]): Promise<void> => {
       };
     } else {
       round = 1;
-      const t3Env: Record<string, string> = {};
-      if (process.env.T3CODE_HOME) t3Env.T3CODE_HOME = process.env.T3CODE_HOME;
-      if (process.env.T3CODE_DESKTOP_HOST_SCOPE) {
-        t3Env.T3CODE_DESKTOP_HOST_SCOPE = process.env.T3CODE_DESKTOP_HOST_SCOPE;
-      }
       meta = {
         session: sessionId,
         title,
         threadId,
         t3CliPath: process.env.T3CODE_CLI_PATH || '',
-        t3Env,
+        t3Env: collectT3Env(),
         token: generateToken(),
         latestRound: 1,
         createdAt: nowIso,
@@ -863,11 +866,175 @@ const cmdStop = async (): Promise<void> => {
   console.log(JSON.stringify({ ok: true, stopped: true, port }));
 };
 
+const collectT3Env = (): Record<string, string> => {
+  const t3Env: Record<string, string> = {};
+  if (process.env.T3CODE_HOME) t3Env.T3CODE_HOME = process.env.T3CODE_HOME;
+  if (process.env.T3CODE_DESKTOP_HOST_SCOPE) {
+    t3Env.T3CODE_DESKTOP_HOST_SCOPE = process.env.T3CODE_DESKTOP_HOST_SCOPE;
+  }
+  return t3Env;
+};
+
+const isExecutableFile = (filePath: string): boolean => {
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    if (process.platform !== 'win32') {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const resolveExecutablePath = (rawCommand: string): string | null => {
+  const trimmed = rawCommand.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    const resolved = path.resolve(trimmed);
+    return isExecutableFile(resolved) ? resolved : null;
+  }
+  const pathEnv = process.env.PATH ?? '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, trimmed);
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+};
+
+const cmdCallback = async (args: readonly string[]): Promise<void> => {
+  const [sub, ...rest] = args;
+
+  if (sub === 'create') {
+    let prompt = '';
+    let threadId = process.env.T3CODE_THREAD_ID || '';
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i] ?? '';
+      if (arg === '--prompt') {
+        const nextPrompt = rest[++i];
+        if (nextPrompt === undefined) fail('--prompt requires a value');
+        prompt = nextPrompt;
+      } else if (arg === '--thread') {
+        const nextThread = rest[++i];
+        if (!nextThread) fail('--thread requires a thread ID');
+        threadId = nextThread;
+      } else if (arg.startsWith('--')) {
+        fail(`Unknown flag for callback create: ${arg}`);
+      } else {
+        fail(`Unexpected positional argument: ${arg}`);
+      }
+    }
+
+    if (prompt.includes('\0')) {
+      fail('--prompt must not contain NUL bytes.');
+    }
+
+    const rawCliPath = process.env.T3CODE_CLI_PATH || '';
+    const resolvedCliPath = resolveExecutablePath(rawCliPath);
+    if (process.env.IUI_FOR_T3CODE_NO_WAKE !== '1') {
+      if (!threadId) {
+        fail('Missing thread ID. Run inside T3 Code or pass --thread <id>.');
+      }
+      if (resolvedCliPath === null) {
+        fail(
+          'Missing executable T3CODE_CLI_PATH. Run inside T3 Code so callbacks can wake the thread.',
+        );
+      }
+    }
+
+    ensurePrivateDir(getHomeDir());
+    const { port, machineId, runtimeConfig } = await ensureDaemon();
+
+    // Serialize pruning, open-cap counting, and creation under the callbacks directory lock.
+    const created = await withSessionLock(getCallbacksDir(), () => {
+      pruneOldCallbacks();
+      if (countOpenCallbacks() >= MAX_OPEN_CALLBACKS) return null;
+
+      const id = generateCallbackId();
+      const token = generateToken();
+      const callbackDir = getCallbackDir(id);
+      const nowInstant = Temporal.Now.instant();
+      const createdAt = nowInstant.toString();
+      const expiresAt = Temporal.Instant.fromEpochMilliseconds(
+        nowInstant.epochMilliseconds + CALLBACK_TTL_MS,
+      ).toString();
+
+      const meta: CallbackMeta = {
+        id,
+        threadId,
+        t3CliPath: resolvedCliPath ?? rawCliPath,
+        t3Env: collectT3Env(),
+        token,
+        prompt,
+        createdAt,
+        expiresAt,
+      };
+      writeJsonAtomic(path.join(callbackDir, 'meta.json'), meta);
+      return { id, token, expiresAt };
+    });
+
+    if (created === null) {
+      fail(
+        `Open callback limit reached (${MAX_OPEN_CALLBACKS}). Close unused callbacks with "${CLI_NAME} callback close <id>".`,
+      );
+    }
+
+    const baseUrl = (() => {
+      if (runtimeConfig.relayEnabled && runtimeConfig.relayUrl !== undefined) {
+        return `${runtimeConfig.relayUrl}/v1/r/${encodeURIComponent(machineId)}`;
+      }
+      if (runtimeConfig.publicUrl !== undefined) {
+        return runtimeConfig.publicUrl;
+      }
+      return `http://127.0.0.1:${port}`;
+    })();
+
+    const url = `${baseUrl}/callbacks/${encodeURIComponent(created.id)}`;
+    console.log(
+      JSON.stringify({ id: created.id, url, token: created.token, expiresAt: created.expiresAt }),
+    );
+    return;
+  }
+
+  if (sub === 'close') {
+    const id = rest[0] ?? '';
+    if (!id || rest.length > 1) {
+      fail(`Usage: ${CLI_NAME} callback close <id>`);
+    }
+    if (!isValidCallbackId(id)) fail(`Invalid callback id: ${id}`);
+
+    const callbackDir = getCallbackDir(id);
+    const metaPath = path.join(callbackDir, 'meta.json');
+    if (!fs.existsSync(metaPath)) fail(`Callback not found: ${id}`);
+
+    const outcome = await withSessionLock(callbackDir, () => {
+      const existing = readJsonSafe<CallbackMeta>(metaPath);
+      if (existing === null) return null;
+      if (existing.receivedAt !== undefined || existing.closedAt !== undefined) {
+        return { ok: true, id, alreadyClosed: true };
+      }
+      const closedAt = Temporal.Now.instant().toString();
+      writeJsonAtomic(metaPath, { ...existing, closedAt });
+      return { ok: true, id, closedAt };
+    });
+    if (outcome === null) fail(`Callback not found: ${id}`);
+
+    console.log(JSON.stringify(outcome));
+    return;
+  }
+
+  fail(`Unknown callback subcommand: ${sub ?? ''}. Use: create | close`);
+};
+
 const printUsage = (): void => {
   console.log(`Usage:
   ${CLI_NAME} render <body.html | -> --title "…" [--session id] [--use path]... [--thread id]
   ${CLI_NAME} read [session] [--round n] [--draft]
   ${CLI_NAME} import [session] [--round n] [--force]
+  ${CLI_NAME} callback create [--prompt "…"] [--thread id]
+  ${CLI_NAME} callback close <id>
   ${CLI_NAME} config get | set <public-url|relay-url|relay-token> <value|-> | unset <key> | path
   ${CLI_NAME} relay status | test
   ${CLI_NAME} doctor
@@ -897,6 +1064,8 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
       cmdRead(rest);
     } else if (cmd === 'import') {
       await cmdImport(rest);
+    } else if (cmd === 'callback') {
+      await cmdCallback(rest);
     } else if (cmd === 'config') {
       await cmdConfig(rest);
     } else if (cmd === 'relay') {

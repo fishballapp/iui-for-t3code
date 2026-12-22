@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createCallbackHandler } from './callback-handler';
 import { computeConfigHash, resolveRuntimeConfig } from './config';
 import {
   computeVersionHash,
@@ -11,13 +12,14 @@ import {
   getOrCreateMachineId,
   getPort,
   MAX_BODY_BYTES,
+  pruneOldCallbacks,
   pruneOldSessions,
   readJsonSafe,
   timingSafeEqualStr,
   writeJsonAtomic,
 } from './paths';
 import { createRelayClient, type RelayClient } from './relay-client';
-import { createRoundHandler } from './round-handler';
+import { createRoundHandler, type RoundRequest, type RoundResponse } from './round-handler';
 
 const setCorsHeaders = (res: http.ServerResponse): void => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -158,6 +160,13 @@ export const startDaemon = (): void => {
     getExtraConnectOrigins: extraConnectOrigins,
   });
 
+  const callbackHandler = createCallbackHandler();
+
+  const dispatchRequest = (request: RoundRequest): Promise<RoundResponse> =>
+    request.path.startsWith('/callbacks/')
+      ? callbackHandler.handle(request)
+      : roundHandler.handle(request);
+
   const handleHttpRequest = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -210,13 +219,16 @@ export const startDaemon = (): void => {
       }
     }
 
+    const contentType =
+      typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined;
     const authorization =
       typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
 
-    const outcome = await roundHandler.handle({
+    const outcome = await dispatchRequest({
       method: req.method ?? 'GET',
       path: url.pathname,
       query: url.search,
+      ...(contentType !== undefined && { contentType }),
       ...(authorization !== undefined && { authorization }),
       body,
       isLocal: true,
@@ -245,6 +257,7 @@ export const startDaemon = (): void => {
   process.on('SIGINT', () => shutdown(0));
 
   pruneOldSessions();
+  pruneOldCallbacks();
 
   server = http.createServer((req, res) => {
     handleHttpRequest(req, res).catch(err => {
@@ -288,7 +301,7 @@ export const startDaemon = (): void => {
         relayUrl: runtimeConfig.relayUrl,
         relayToken: runtimeConfig.relayToken,
         machineId,
-        handleRequest: roundHandler.handle,
+        handleRequest: dispatchRequest,
         onActivity: resetIdleTimer,
       });
       relayClient.start();

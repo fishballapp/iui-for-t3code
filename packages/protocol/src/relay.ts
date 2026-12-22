@@ -21,6 +21,7 @@ export const RELAY_CLOSE_CODES = {
 
 export const MACHINE_ID_PATTERN = /^[a-f0-9]{16,64}$/u;
 export const SESSION_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/iu;
+export const CALLBACK_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/iu;
 export const ASSET_FILE_PATTERN = /^[a-zA-Z0-9._-]+$/u;
 
 export const MachineIdSchema = Schema.String.check(Schema.isPattern(MACHINE_ID_PATTERN));
@@ -150,13 +151,15 @@ const ROUND_ACTION_PATH_RE =
   /^\/sessions\/([a-z0-9][a-z0-9_-]{2,39})\/rounds\/(\d{1,4})\/(state|draft|submit)$/iu;
 const ROUND_ASSET_PATH_RE =
   /^\/sessions\/([a-z0-9][a-z0-9_-]{2,39})\/rounds\/(\d{1,4})\/assets\/([a-zA-Z0-9._-]+)$/iu;
+const CALLBACK_PATH_RE = /^\/callbacks\/([a-z0-9][a-z0-9_-]{2,39})$/iu;
 
 /**
- * Only browser-facing round routes and `/health` may cross the relay tunnel; local-only endpoints
- * such as `/shutdown` and `/full/*` are rejected at the edge.
+ * Only browser-facing round routes, headless callbacks, and `/health` may cross the relay tunnel;
+ * local-only endpoints such as `/shutdown` and `/full/*` are rejected at the edge.
  */
 export const isAllowedRelaySubpath = (method: TunnelHttpMethod, subpath: string): boolean => {
   if (subpath === '/health') return method === 'GET';
+  if (CALLBACK_PATH_RE.test(subpath)) return method === 'POST';
   const actionMatch = ROUND_ACTION_PATH_RE.exec(subpath);
   if (actionMatch !== null) {
     const round = Number(actionMatch[2]);
@@ -375,5 +378,7 @@ export const createStreamAssembler = <TMeta>(maxBodyBytes: number = MAX_RELAY_BO
     pending.clear();
   };
 
-  return { start, chunk, end, drop, clear };
+  const pendingCount = (): number => pending.size;
+
+  return { start, chunk, end, drop, clear, pendingCount };
 };

@@ -308,6 +308,69 @@ try {
   assert.equal(customResult.answers.theme, 'ink');
   assert.equal(customResult.message, 'Ship Ink');
 
+  // 4.5. Test generic cross-origin webapp posting chunked binary bytes via headless callback + relay!
+  console.log('4.5. Testing headless callback POST (chunked binary) from generic browser page...');
+  const cbCreateRes = runCli(['callback', 'create', '--prompt', 'Analyze the binary capture.']);
+  assert.equal(cbCreateRes.status, 0, cbCreateRes.stderr);
+  const cb = JSON.parse(cbCreateRes.stdout) as {
+    id: string;
+    url: string;
+    token: string;
+    expiresAt: string;
+  };
+  assert.ok(
+    cb.url.startsWith(`${relayOrigin}/v1/r/`),
+    `Expected relay callback URL, got ${cb.url}`,
+  );
+
+  // >512 KiB binary payload exercises multi-chunk WebSocket streaming through Miniflare.
+  const bigBinary = new Uint8Array(600 * 1024);
+  for (let i = 0; i < bigBinary.length; i += 1) {
+    bigBinary[i] = (i * 31) & 0xff;
+  }
+  const bigBinaryB64 = Buffer.from(bigBinary).toString('base64');
+
+  await page.setContent('<!doctype html><html><body>Generic Webapp</body></html>');
+  const cbFirst = await page.evaluate(
+    async ({ url, token, b64 }) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: bytes,
+      });
+      return { status: res.status, json: await res.json() };
+    },
+    { url: cb.url, token: cb.token, b64: bigBinaryB64 },
+  );
+  assert.equal(cbFirst.status, 200);
+  assert.deepEqual(cbFirst.json, { ok: true });
+
+  const cbPayloadPath = path.join(TEST_HOME, 'callbacks', cb.id, 'payload');
+  assert.deepEqual(new Uint8Array(fs.readFileSync(cbPayloadPath)), bigBinary);
+  const cbWakeLog = fs.readFileSync(MOCK_T3_LOG, 'utf8');
+  assert.ok(cbWakeLog.includes(`[iui-for-t3code callback ${cb.id}] Report received.`));
+  assert.ok(cbWakeLog.includes('Analyze the binary capture.'));
+  assert.ok(cbWakeLog.includes(`File: ${cbPayloadPath}`));
+
+  const cbSecond = await page.evaluate(
+    async ({ url, token }) => {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: 'duplicate',
+      });
+      return res.status;
+    },
+    { url: cb.url, token: cb.token },
+  );
+  assert.equal(cbSecond, 409);
+
   // 5. Test host-offline 503 state, offline hydrate, M1/M3 validation, and native window.t3.submit!
   console.log('5. Testing host-offline auto top bar, validation, and native window.t3.submit...');
   const r2Res = runCli(['render', '-', '--session', r1.session, '--title', 'Round 2 Offline'], {

@@ -43,6 +43,7 @@ Long decisions in T3 Code turn into messy chat threads. `iui-for-t3code` lets yo
 | **Multi-round reviews** | ❌ | ✅ Carries answers forward, locks older rounds |
 | **Screenshot markup** | ❌ | ✅ `<ui-canvas>` pins, pen, upload saved as PNG |
 | **Custom UIs & kit** | ❌ | ✅ Bespoke HTML/JS via `window.IUI` + `<ui-*>` + `--use` |
+| **External webapp callbacks** | ❌ | ✅ One-shot `POST` from any webapp or `curl` (`callback create`) |
 | **Submit from your phone** | ❌ | ✅ Live relay or Tailscale back to your machine |
 
 **One limit:** remote submissions are live-only. Your host machine needs to be awake so your agent can wake up and run. If it's asleep, the card shows **Retry** and **Copy answers**.

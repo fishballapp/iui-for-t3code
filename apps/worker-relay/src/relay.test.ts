@@ -505,4 +505,69 @@ describe('RelayRoutes', () => {
       { path: '/sessions/abcd1234/rounds/1/assets/pic.png', query: '' },
     ]);
   });
+
+  it('forwards POST /callbacks/:id with query stripped and headers preserved, and blocks non-POST or subpaths', async () => {
+    const forwarded: Array<{
+      path: string | null;
+      query: string | null;
+      contentType: string | null;
+      authorization: string | null;
+      body: Uint8Array;
+    }> = [];
+    const handler = buildHandler(async (_machineId, req) => {
+      forwarded.push({
+        path: req.headers.get('x-relay-path'),
+        query: req.headers.get('x-relay-query'),
+        contentType: req.headers.get('content-type'),
+        authorization: req.headers.get('authorization'),
+        body: new Uint8Array(await req.arrayBuffer()),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const getBlocked = await handler(
+      new Request(`https://iui-for-t3code.fsh.ba/v1/r/${MACHINE_ID}/callbacks/cb-a1b2c3d4e5f6`, {
+        method: 'GET',
+      }),
+    );
+    expect(getBlocked.status).toBe(404);
+
+    const subpathBlocked = await handler(
+      new Request(
+        `https://iui-for-t3code.fsh.ba/v1/r/${MACHINE_ID}/callbacks/cb-a1b2c3d4e5f6/status`,
+        { method: 'POST' },
+      ),
+    );
+    expect(subpathBlocked.status).toBe(404);
+
+    const rawBytes = new Uint8Array([0x00, 0x01, 0xfe, 0xff]);
+    const allowed = await handler(
+      new Request(
+        `https://iui-for-t3code.fsh.ba/v1/r/${MACHINE_ID}/callbacks/cb-a1b2c3d4e5f6?token=leaked`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer cb-secret-token',
+            'content-type': 'application/octet-stream',
+          },
+          body: rawBytes,
+        },
+      ),
+    );
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('*');
+    expect(allowed.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(forwarded).toEqual([
+      {
+        path: '/callbacks/cb-a1b2c3d4e5f6',
+        query: '',
+        contentType: 'application/octet-stream',
+        authorization: 'Bearer cb-secret-token',
+        body: rawBytes,
+      },
+    ]);
+  });
 });

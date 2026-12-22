@@ -14,6 +14,9 @@ import type { RoundRequest, RoundResponse } from './round-handler';
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const PONG_TIMEOUT_MS = 62_500;
+// Reconnect proactively before the hosted relay's 6h Polar re-auth window so idle sockets do not
+// fail the first generic fetch() after 6 hours with a retryable 503.
+export const PROACTIVE_RECONNECT_MS = 5 * 60 * 60 * 1000;
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const AUTH_ERROR_BACKOFF_MS = 60_000;
@@ -77,12 +80,18 @@ export const createRelayClient = ({
   machineId,
   handleRequest,
   onActivity,
+  keepaliveIntervalMs = KEEPALIVE_INTERVAL_MS,
+  proactiveReconnectMs = PROACTIVE_RECONNECT_MS,
+  createSocket = openAuthenticatedWebSocket,
 }: {
   readonly relayUrl: string;
   readonly relayToken: string;
   readonly machineId: string;
   readonly handleRequest: (req: RoundRequest) => Promise<RoundResponse>;
   readonly onActivity: () => void;
+  readonly keepaliveIntervalMs?: number;
+  readonly proactiveReconnectMs?: number;
+  readonly createSocket?: (url: string, token: string) => WebSocket;
 }): RelayClient => {
   const wsUrl = toRelayWebSocketUrl(relayUrl, machineId);
   const statusUrl = toRelayStatusUrl(relayUrl, machineId);
@@ -93,6 +102,7 @@ export const createRelayClient = ({
   let isConnected = false;
   let lastError: string | null = null;
   let backoffMs = INITIAL_BACKOFF_MS;
+  let inFlightCount = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -159,11 +169,13 @@ export const createRelayClient = ({
     body: Uint8Array,
   ): Promise<void> => {
     onActivity();
+    inFlightCount += 1;
     try {
       const response = await handleRequest({
         method: meta.method,
         path: meta.path,
         query: meta.query,
+        ...(meta.contentType !== undefined && { contentType: meta.contentType }),
         ...(meta.authorization !== undefined && { authorization: meta.authorization }),
         body,
         isLocal: false,
@@ -176,6 +188,8 @@ export const createRelayClient = ({
         contentType: 'application/json; charset=utf-8',
         body: new TextEncoder().encode(JSON.stringify({ ok: false, error: message })),
       });
+    } finally {
+      inFlightCount = Math.max(0, inFlightCount - 1);
     }
   };
 
@@ -196,7 +210,7 @@ export const createRelayClient = ({
 
     let ws: WebSocket;
     try {
-      ws = openAuthenticatedWebSocket(wsUrl, relayToken);
+      ws = createSocket(wsUrl, relayToken);
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       scheduleReconnect(backoffMs);
@@ -206,24 +220,59 @@ export const createRelayClient = ({
 
     socket = ws;
     let openedOnce = false;
-    let lastActivityAt = Date.now();
+    let openedAt = Date.now();
+    let lastActivityAt = openedAt;
+
+    // Detach immediately before calling ws.close so a silent peer never leaves the socket stuck in CLOSING.
+    const detachAndReconnect = (
+      code: number,
+      reason: string,
+      delayMs: number,
+      errorMessage: string | null = null,
+    ): void => {
+      if (socket !== ws) return;
+      socket = null;
+      isConnected = false;
+      if (errorMessage !== null) lastError = errorMessage;
+      clearTimers();
+      assembler.clear();
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Ignore close errors on already-closing sockets.
+      }
+      if (!isStopped) scheduleReconnect(delayMs);
+    };
 
     ws.addEventListener('open', () => {
       if (socket !== ws) return;
       openedOnce = true;
-      lastActivityAt = Date.now();
+      openedAt = Date.now();
+      lastActivityAt = openedAt;
       isConnected = true;
       lastError = null;
       backoffMs = INITIAL_BACKOFF_MS;
       keepaliveTimer = setInterval(() => {
         if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
-        if (Date.now() - lastActivityAt > PONG_TIMEOUT_MS) {
-          lastError = 'Relay keepalive timed out';
-          try {
-            ws.close(PONG_TIMEOUT_CLOSE_CODE, 'Keepalive pong timeout');
-          } catch {
-            // Close event will trigger reconnect.
-          }
+        const nowMs = Date.now();
+        if (nowMs - lastActivityAt > PONG_TIMEOUT_MS) {
+          const delay = backoffMs;
+          backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
+          detachAndReconnect(
+            PONG_TIMEOUT_CLOSE_CODE,
+            'Keepalive pong timeout',
+            delay,
+            'Relay keepalive timed out',
+          );
+          return;
+        }
+        if (
+          proactiveReconnectMs > 0 &&
+          inFlightCount === 0 &&
+          assembler.pendingCount() === 0 &&
+          nowMs - openedAt >= proactiveReconnectMs
+        ) {
+          detachAndReconnect(1000, 'Proactive periodic reconnect', 250);
           return;
         }
         try {
@@ -231,7 +280,7 @@ export const createRelayClient = ({
         } catch {
           // Close event will trigger reconnect.
         }
-      }, KEEPALIVE_INTERVAL_MS);
+      }, keepaliveIntervalMs);
       keepaliveTimer.unref();
     });
 

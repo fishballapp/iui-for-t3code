@@ -28,6 +28,8 @@ describe('isAllowedRelaySubpath', () => {
     expect(isAllowedRelaySubpath('GET', '/sessions/a1b2c3d4/rounds/2/assets/img-abc123.png')).toBe(
       true,
     );
+    expect(isAllowedRelaySubpath('POST', '/callbacks/cb-a1b2c3d4e5f6')).toBe(true);
+    expect(isAllowedRelaySubpath('GET', '/callbacks/cb-a1b2c3d4e5f6')).toBe(false);
   });
 
   it('rejects local-only admin routes and path traversal attempts', () => {
@@ -38,6 +40,9 @@ describe('isAllowedRelaySubpath', () => {
     expect(isAllowedRelaySubpath('GET', '/sessions/a1b2c3d4/rounds/1/assets/../meta.json')).toBe(
       false,
     );
+    expect(isAllowedRelaySubpath('POST', '/callbacks/cb-a1b2c3d4e5f6/status')).toBe(false);
+    expect(isAllowedRelaySubpath('POST', '/callbacks/../sessions/a1b2c3d4')).toBe(false);
+    expect(isAllowedRelaySubpath('POST', '/callbacks/ab')).toBe(false);
   });
 });
 

@@ -1,11 +1,8 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ASSET_FILE_PATTERN } from '@iui-for-t3code/protocol/relay';
 import { extractDataImages, mimeFromPath } from './assets';
 import {
-  ensurePrivateDir,
-  getHomeDir,
   getRoundDir,
   getSessionDir,
   isValidRound,
@@ -15,6 +12,7 @@ import {
   withSessionLock,
   writeJsonAtomic,
 } from './paths';
+import { runT3ThreadSend } from './t3-wake';
 
 export type SessionMeta = {
   readonly session: string;
@@ -59,6 +57,7 @@ export type RoundRequest = {
   readonly method: string;
   readonly path: string;
   readonly query: string;
+  readonly contentType?: string;
   readonly authorization?: string;
   readonly body: Uint8Array;
   readonly isLocal: boolean;
@@ -159,89 +158,16 @@ const findLatestPriorRoundData = (sessionId: string, round: number) => {
   return { prevAnswers: null, prevNotes: null, prevInternal: null };
 };
 
-const MAX_WAKE_OUTPUT_CHARS = 1000;
-
-const runT3ThreadSend = (
+const notifyRoundSubmitted = (
   meta: SessionMeta,
   sessionId: string,
   round: number,
   cliInvocation: string,
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
-  if (process.env.IUI_FOR_T3CODE_NO_WAKE === '1') {
-    return Promise.resolve({ ok: false, error: 'Wake disabled by NO_WAKE env' });
-  }
-  const { threadId } = meta;
-  const cliPath = meta.t3CliPath || process.env.T3CODE_CLI_PATH || '';
-  if (!threadId || !cliPath) {
-    return Promise.resolve({ ok: false, error: 'Missing threadId or T3CODE_CLI_PATH' });
-  }
-
-  const msg = `[iui-for-t3code ${sessionId} round ${round}] Submitted. Run: ${cliInvocation} read ${sessionId} --round ${round}`;
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME || '',
-    ...meta.t3Env,
-  };
-
-  return new Promise(resolve => {
-    let isDone = false;
-    let stdout = '';
-    let stderr = '';
-    let child: ReturnType<typeof spawn>;
-    try {
-      // Resolve a fresh cwd path so wake never inherits an unlinked daemon cwd.
-      const wakeCwd = getHomeDir();
-      ensurePrivateDir(wakeCwd);
-      child = spawn(cliPath, ['thread', 'send', threadId, msg], {
-        cwd: wakeCwd,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      if (isDone) return;
-      isDone = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore already-exited process.
-      }
-      resolve({ ok: false, error: 't3 thread send timed out' });
-    }, 12_000);
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length < MAX_WAKE_OUTPUT_CHARS) {
-        stdout += chunk.toString('utf8').slice(0, MAX_WAKE_OUTPUT_CHARS - stdout.length);
-      }
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < MAX_WAKE_OUTPUT_CHARS) {
-        stderr += chunk.toString('utf8').slice(0, MAX_WAKE_OUTPUT_CHARS - stderr.length);
-      }
-    });
-    child.on('error', err => {
-      if (isDone) return;
-      isDone = true;
-      clearTimeout(timer);
-      resolve({ ok: false, error: err.message });
-    });
-    child.on('close', code => {
-      if (isDone) return;
-      isDone = true;
-      clearTimeout(timer);
-      if (code === 0) {
-        resolve({ ok: true });
-        return;
-      }
-      const output = stderr.trim() || stdout.trim();
-      resolve({ ok: false, error: output || `t3 exited with code ${code}` });
-    });
-  });
-};
+) =>
+  runT3ThreadSend(
+    meta,
+    `[iui-for-t3code ${sessionId} round ${round}] Submitted. Run: ${cliInvocation} read ${sessionId} --round ${round}`,
+  );
 
 export const createRoundHandler = (deps: RoundHandlerDeps) => {
   const sessionQueues = new Map<string, Promise<unknown>>();
@@ -556,7 +482,12 @@ export const createRoundHandler = (deps: RoundHandlerDeps) => {
           const existingResult = readJsonSafe<RoundResult>(resultPath);
           if (existingResult !== null) {
             if (!existingResult.notified) {
-              const wake = await runT3ThreadSend(freshMeta, sessionId, round, deps.cliInvocation);
+              const wake = await notifyRoundSubmitted(
+                freshMeta,
+                sessionId,
+                round,
+                deps.cliInvocation,
+              );
               if (wake.ok) {
                 existingResult.notified = true;
                 delete existingResult.notifyError;
@@ -635,7 +566,7 @@ export const createRoundHandler = (deps: RoundHandlerDeps) => {
             updatedAt: submittedAt,
           });
 
-          const wake = await runT3ThreadSend(latestMeta, sessionId, round, deps.cliInvocation);
+          const wake = await notifyRoundSubmitted(latestMeta, sessionId, round, deps.cliInvocation);
           if (wake.ok) {
             result.notified = true;
             delete result.notifyError;

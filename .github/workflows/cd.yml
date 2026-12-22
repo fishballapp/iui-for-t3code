@@ -39,9 +39,10 @@ jobs:
         run: pnpm -F @iui-for-t3code/worker-relay run deploy
 
   # No token: npm trusted publishing over the workflow's OIDC identity, configured on npmjs.com.
+  # Wait on deploy so npm never ships a CLI that expects relay routes not yet live on iui-for-t3code.fsh.ba.
   publish:
     name: Publish to npm
-    needs: gates
+    needs: [gates, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -39,7 +39,7 @@ At runtime inside the iframe, `kit.js` probes transports automatically in order:
 
 1. **Localhost** (`http://127.0.0.1:4180`, ~700 ms probe + `machineId` check): used on the same machine as T3 Code.
 2. **Direct HTTPS URL** (`public-url`, ~2.5 s probe, e.g. Tailscale Serve): optional direct HTTPS path to the daemon on the user's tailnet. The daemon strictly allowlists only loopback hosts and the configured `public-url` hostname.
-3. **Relay Worker** (`relay-url`, ~4.5 s probe): forwards browser `GET /health` and `POST /sessions/:id/rounds/:n/(state|draft|submit|assets/:file)` calls over a live WebSocket tunnel maintained by the local daemon to a `MachineRelay` Durable Object keyed by `machineId`.
+3. **Relay Worker** (`relay-url`, ~4.5 s probe): forwards browser `GET /health`, `POST /sessions/:id/rounds/:n/(state|draft|submit|assets/:file)`, and headless `POST /callbacks/:id` calls over a live WebSocket tunnel maintained by the local daemon to a `MachineRelay` Durable Object keyed by `machineId`. The daemon proactively refreshes idle sockets every 5 hours before the hosted relay's 6-hour Polar re-auth window.
 4. **Native `window.t3?.submit`** (when available in T3 Code, text-only JSON <= 15 KB, no binary/canvas images): automatic fallback if the host machine is unreachable.
 5. **Copy answers**: copies JSON to clipboard (with manual textarea fallback) so the user can paste into chat and the agent runs `iui-for-t3code import <session>`.
 
@@ -131,6 +131,8 @@ No extra configuration. Localhost cards submit directly to `127.0.0.1:4180`; rem
 iui-for-t3code render <body.html | -> --title "…" [--session <id>] [--use <path>]... [--thread <id>]
 iui-for-t3code read [session] [--round <n>] [--draft]
 iui-for-t3code import [session] [--round <n>] [--force]   # reads pasted answers JSON from stdin
+iui-for-t3code callback create [--prompt "…"] [--thread <id>]
+iui-for-t3code callback close <id>
 iui-for-t3code config get | set <public-url|relay-url|relay-token> <value|-> | unset <key> | path
 iui-for-t3code relay status | test
 iui-for-t3code doctor
@@ -155,6 +157,30 @@ iui-for-t3code stop
 - `daemon.json`: running daemon PID, port, shutdown token, and version/config hashes.
 - `sessions/<id>/meta.json`: session metadata, 192-bit session token, T3 thread ID, latest round.
 - `sessions/<id>/rounds/<n>/`: `page.html`, `draft.json`, `result.json`, and `assets/`.
+- `callbacks/<id>/`: one-shot headless callback `meta.json` and exact raw `payload` bytes.
+
+## 5b. Headless callbacks (external webapps & scripts)
+
+Any external webapp, dev server, or script that does not use `iui` components can send an arbitrary report (JSON, Markdown, binary — up to 20 MiB) back to the originating T3 Code thread:
+
+```sh
+iui-for-t3code callback create --prompt "Review the QA report and propose fixes."
+# -> {"id":"cb-...","url":"https://iui-for-t3code.fsh.ba/v1/r/.../callbacks/cb-...","token":"...","expiresAt":"..."}
+```
+
+- `url` picks the widest configured transport (`relay` -> `direct` -> `localhost`).
+- Pass `url` and `token` to the webapp (never put `token` in a URL query string).
+- When finished, the webapp sends a plain `POST` with `Authorization: Bearer <token>` and any body:
+  ```js
+  await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(report),
+  });
+  ```
+- One-shot and expires after 24 hours (`200 { ok: true }` on wake, `202 { ok: true, notified: false }` if saved on disk but wake failed, `409` once used or closed, `410` once expired). Up to 100 open callbacks are allowed locally; revoke unused ones with `iui-for-t3code callback close <id>`.
+- The daemon saves exact untouched bytes to `~/.iui-for-t3code/callbacks/<id>/payload` (recording `contentType` in `meta.json`) and wakes the thread with the creator-defined prompt and `File:` path. The receiving agent parses or decodes `payload` deterministically according to the format the webapp sent.
+- If a request returns `503`, wait ~1 second and retry once (`409` on retry means the first attempt likely arrived or the callback was closed). Self-hosted relay operators must redeploy `apps/worker-relay` (`wrangler deploy`) so `POST /callbacks/:id` is allowed at the edge.
 
 ## 6. Custom UIs, `window.IUI`, & stock components
 
@@ -175,8 +201,8 @@ Reusable domain components can be loaded locally via repeatable `--use <file-or-
 ## 7. Privacy & security model
 
 - **Zero user payloads at rest on the relay:** `MachineRelay` DO never writes answers, drafts, notes, or images to storage.
-- **No tokens in remote URLs:** browser `state`, `draft`, `submit`, and `assets` calls send the session token in `POST` JSON bodies (`Content-Type: text/plain;charset=UTF-8`, CORS-safelisted). The relay strips query strings on all `/sessions/*` paths, the daemon ignores `?token=` on non-local requests, and Cloudflare Worker invocation logs are disabled (`invocation_logs: false`).
-- **Strict edge subpath allowlist:** only `GET /health`, `GET|POST /sessions/:id/rounds/:n/state`, `POST /sessions/:id/rounds/:n/(draft|submit)`, and `GET|POST /sessions/:id/rounds/:n/assets/:file` can cross the relay. Local-only endpoints (`/shutdown`, `/full/*`) are blocked at the edge.
+- **No tokens in remote URLs:** browser `state`, `draft`, `submit`, and `assets` calls send the session token in `POST` JSON bodies (`Content-Type: text/plain;charset=UTF-8`, CORS-safelisted), and headless callbacks authenticate strictly via `Authorization: Bearer <token>` (never query strings or body). The relay strips query strings on non-`/health` paths, the daemon ignores `?token=` on non-local requests (and always on callbacks), and Cloudflare Worker invocation logs are disabled (`invocation_logs: false`).
+- **Strict edge subpath allowlist:** only `GET /health`, `GET|POST /sessions/:id/rounds/:n/state`, `POST /sessions/:id/rounds/:n/(draft|submit)`, `GET|POST /sessions/:id/rounds/:n/assets/:file`, and `POST /callbacks/:id` can cross the relay. Local-only endpoints (`/shutdown`, `/full/*`) are blocked at the edge.
 - **Relay origin XSS isolation:** all relay responses carry `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; response `Content-Type` is strictly allowlisted to `application/json` and raster images (`png`, `jpeg`, `webp`, `gif`, `avif`), downgrading everything else (including SVG/HTML) to `application/octet-stream` with `Content-Disposition: attachment`.
 - **Tenant & host isolation:** each `machineId` persists its owner key hash on first authenticated connect so another valid key cannot hijack the machine while online or offline. The local daemon validates `Host` headers against loopback + configured `public-url` only.
 
@@ -184,6 +210,6 @@ Reusable domain components can be loaded locally via repeatable `--use <file-or-
 
 - **Check daemon and relay health:** run `iui-for-t3code doctor` and `iui-for-t3code relay test`.
 - **Port `4180` already in use by an older daemon:** stop the old process (or set `IUI_FOR_T3CODE_PORT=<port>`), then run `iui-for-t3code doctor`.
-- **Rotating relay tokens / switching Polar license keys:** run `iui-for-t3code config set relay-token <new-key>`. The CLI automatically rotates `machine-id` and restarts the daemon so new renders bind cleanly under the new key.
+- **Rotating relay tokens / switching Polar license keys:** run `iui-for-t3code config set relay-token <new-key>`. The CLI automatically rotates `machine-id` and restarts the daemon so new renders and callbacks bind cleanly under the new key (existing relay callback URLs issued under the old `machine-id` stop routing).
 - **Phone shows "Host machine is offline":** verify the host machine is awake and `iui-for-t3code doctor` reports `daemon.relay.connected: true`, then tap **Retry** on the card.
 - **Agent didn't wake after Submit:** check `t3CliExecutable` and `t3ThreadId` in `iui-for-t3code doctor`; answers are still saved on disk and readable via `iui-for-t3code read <session>`.

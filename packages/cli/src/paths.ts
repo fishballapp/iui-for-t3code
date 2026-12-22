@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CALLBACK_ID_PATTERN,
   MACHINE_ID_PATTERN,
   MAX_RELAY_BODY_BYTES,
   SESSION_ID_PATTERN,
@@ -14,6 +15,8 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_BODY_BYTES = MAX_RELAY_BODY_BYTES;
 export const PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_IDLE_MS = 24 * 60 * 60 * 1000;
+export const CALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_OPEN_CALLBACKS = 100;
 export const MAX_STDOUT_BYTES = 64 * 1024;
 
 export const getHomeDir = (): string => {
@@ -33,6 +36,7 @@ export const getPort = (): number => {
 };
 
 export const getSessionsDir = (): string => path.join(getHomeDir(), 'sessions');
+export const getCallbacksDir = (): string => path.join(getHomeDir(), 'callbacks');
 export const getDaemonMetaPath = (): string => path.join(getHomeDir(), 'daemon.json');
 export const getMachineIdPath = (): string => path.join(getHomeDir(), 'machine-id');
 export const getConfigPath = (): string => path.join(getHomeDir(), 'config.json');
@@ -75,6 +79,7 @@ export const readJsonSafe = <T = unknown>(filePath: string): T | null => {
 };
 
 export const isValidSessionId = (id: string): boolean => SESSION_ID_PATTERN.test(id);
+export const isValidCallbackId = (id: string): boolean => CALLBACK_ID_PATTERN.test(id);
 
 export const isValidRound = (round: number): boolean =>
   Number.isInteger(round) && round >= 1 && round <= 9999;
@@ -84,12 +89,18 @@ export const getSessionDir = (sessionId: string): string => {
   return path.join(getSessionsDir(), sessionId);
 };
 
+export const getCallbackDir = (callbackId: string): string => {
+  if (!isValidCallbackId(callbackId)) throw new Error(`Invalid callback id: ${callbackId}`);
+  return path.join(getCallbacksDir(), callbackId);
+};
+
 export const getRoundDir = (sessionId: string, round: number): string => {
   if (!isValidRound(round)) throw new Error(`Invalid round: ${round}`);
   return path.join(getSessionDir(sessionId), 'rounds', String(round));
 };
 
 export const generateSessionId = (): string => crypto.randomBytes(4).toString('hex');
+export const generateCallbackId = (): string => `cb-${crypto.randomBytes(6).toString('hex')}`;
 export const generateToken = (): string => crypto.randomBytes(24).toString('base64url');
 
 export const timingSafeEqualStr = (left: string, right: string): boolean => {
@@ -188,18 +199,20 @@ export const withSessionLock = async <T>(
   }
 };
 
-export const pruneOldSessions = (nowMs: number = Date.now()): number => {
-  const root = getSessionsDir();
-  if (!fs.existsSync(root)) return 0;
+const pruneOldEntriesInDir = (rootDir: string, nowMs: number): number => {
+  if (!fs.existsSync(rootDir)) return 0;
   let removed = 0;
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const dir = path.join(root, entry.name);
-    const meta = readJsonSafe<{ updatedAt?: string }>(path.join(dir, 'meta.json'));
+    const dir = path.join(rootDir, entry.name);
+    const meta = readJsonSafe<{ updatedAt?: string; receivedAt?: string; createdAt?: string }>(
+      path.join(dir, 'meta.json'),
+    );
+    const isoTimestamp = meta?.updatedAt ?? meta?.receivedAt ?? meta?.createdAt;
     let timestampMs = 0;
-    if (meta?.updatedAt) {
+    if (isoTimestamp) {
       try {
-        timestampMs = Temporal.Instant.from(meta.updatedAt).epochMilliseconds;
+        timestampMs = Temporal.Instant.from(isoTimestamp).epochMilliseconds;
       } catch {
         timestampMs = 0;
       }
@@ -222,6 +235,12 @@ export const pruneOldSessions = (nowMs: number = Date.now()): number => {
   }
   return removed;
 };
+
+export const pruneOldSessions = (nowMs: number = Date.now()): number =>
+  pruneOldEntriesInDir(getSessionsDir(), nowMs);
+
+export const pruneOldCallbacks = (nowMs: number = Date.now()): number =>
+  pruneOldEntriesInDir(getCallbacksDir(), nowMs);
 
 export const formatCappedJson = (obj: unknown, maxBytes: number = MAX_STDOUT_BYTES): string => {
   const full = JSON.stringify(obj, null, 2);
