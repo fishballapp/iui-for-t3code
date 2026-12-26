@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => ({
     // Keep invocation logs off so client IPs and request metadata are not retained in telemetry.
     observability: {
       enabled: true,
+      issues: { enabled: true },
       logs: { invocationLogs: false },
     },
     exports: {
